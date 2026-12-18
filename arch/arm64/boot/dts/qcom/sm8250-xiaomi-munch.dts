@@ -41,26 +41,12 @@
 	qcom,board-id = <0x32 0>; /* munch = 50 (0x32) */
 
 	chosen {
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
 		/*
-		 * ABL leaves the bootloader splash scanning out of cont_splash_region.
-		 * Holding MDSS_GDSC + DISP AXI clocks keeps the panel live under
-		 * simpledrm/fbcon throughout Phase 1 bringup before l11r DRM probes.
+		 * simple-framebuffer intentionally omitted in Phase 2:
+		 * ABL leaves cont_splash_region in a compressed/command-mode state,
+		 * so simpledrm caused TV-static artifacts. Real drm/msm DPU +
+		 * panel-samsung-l11r takes over mdss_dsi0 directly at boot.
 		 */
-		framebuffer0: framebuffer@9c000000 {
-			compatible = "simple-framebuffer";
-			reg = <0x0 0x9c000000 0x0 (1080 * 2400 * 4)>;
-			width = <1080>;
-			height = <2400>;
-			stride = <(1080 * 4)>;
-			format = "a8r8g8b8";
-			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
-				 <&gcc GCC_DISP_SF_AXI_CLK>;
-			power-domains = <&dispcc MDSS_GDSC>;
-		};
 	};
 
 	battery: battery {
@@ -424,6 +410,10 @@
 	};
 };
 
+&gmu {
+	status = "okay";
+};
+
 &gpi_dma0 {
 	status = "okay";
 };
@@ -436,6 +426,15 @@
 	status = "okay";
 };
 
+&gpu {
+	status = "okay";
+
+	zap-shader {
+		memory-region = <&gpu_mem>;
+		firmware-name = "qcom/sm8250/a650_zap.mbn";
+	};
+};
+
 /* TI BQ27Z561 battery fuel gauge on QUPv3 SE16 (0x888000) */
 &i2c16 {
 	clock-frequency = <400000>;
@@ -446,6 +445,45 @@
 		reg = <0x55>;
 		monitored-battery = <&battery>;
 	};
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "xiaomi,munch-l11r-38-08-0a";
+		reg = <0>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&sde_dsi_active &sde_te_active>;
+		pinctrl-1 = <&sde_dsi_sleep &sde_te_sleep>;
+
+		vddio-supply = <&vreg_l14a_1p88>;
+		vci-supply = <&vreg_l11c_3p0>;
+		dvdd-supply = <&oled_dvdd_ldo>;
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
+	status = "okay";
 };
 
 &pm8150_gpios {
@@ -510,9 +548,72 @@
 	};
 };
 
+/* FocalTech FT3658U SPI touchscreen on QUPv3 SE4 SPI (0x990000) */
+&spi4 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&qup_spi4_data_clk &qup_spi4_cs_gpio>;
+	cs-gpios = <&tlmm 11 GPIO_ACTIVE_LOW>;
+
+	touchscreen@0 {
+		compatible = "focaltech,ft3658u-spi";
+		reg = <0>;
+		spi-max-frequency = <6000000>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <39 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 33 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&vreg_l10c_3p3>;
+		vcc-i2c-supply = <&vreg_l1c_1p8>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_active>;
+
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		panel = <&panel>;
+	};
+};
+
 &tlmm {
 	/* Protect TrustZone-owned SPI/QUP GPIO ranges from XPU faults */
 	gpio-reserved-ranges = <28 4>, <40 4>;
+
+	sde_dsi_active: sde-dsi-active-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	sde_dsi_sleep: sde-dsi-sleep-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	sde_te_active: sde-te-active-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	sde_te_sleep: sde-te-sleep-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	ts_active: ts-active-state {
+		pins = "gpio33", "gpio39";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
 };
 
 &ufs_mem_hc {

@@ -1387,6 +1387,14 @@ config TOUCHSCREEN_ZINITIX
 	  To compile this driver as a module, choose M here: the
 	  module will be called zinitix.
 
+config TOUCHSCREEN_FOCALTECH_FT3658U_SPI
+	tristate "FocalTech FT3658U SPI touchscreen (Xiaomi POCO F4)"
+	depends on SPI
+	depends on OF
+	help
+	  Say Y or M here to enable support for the FocalTech FT3658U SPI
+	  touchscreen controller used in the Xiaomi POCO F4 (munch).
+
 config TOUCHSCREEN_HIMAX_HX83112B
 	tristate "Himax hx83112b touchscreen driver"
 	depends on I2C
