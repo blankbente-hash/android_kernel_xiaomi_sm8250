@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
  * Device Tree Source for Xiaomi POCO F4 (munch, Qualcomm SM8250)
- * Linux 6.6 (android15-6.6) Path A Mainline Bringup — Phase 1
+ * Linux 6.6 (android15-6.6) Path A Mainline Bringup
  *
  * Hardware rails, pinmux, reserved-memory, and peripheral mappings verified
  * against the POCO F4 downstream 4.19 CLO tree (munch-sm8250.dtsi,
@@ -39,6 +39,10 @@
 	/* Required by Qualcomm SM8250 ABL to select the munch board DTB */
 	qcom,msm-id = <QCOM_ID_SM8250 0x20001>; /* SM8250 v2.1 */
 	qcom,board-id = <0x32 0>; /* munch = 50 (0x32) */
+
+	aliases {
+		serial0 = &uart6;
+	};
 
 	chosen {
 		/*
@@ -110,6 +114,23 @@
 		regulator-max-microvolt = <3300000>;
 	};
 
+	/*
+	 * No QCA6390 power sequencer in 6.6. Gate WLAN_EN with the
+	 * endpoint supply so it settles before PCIe releases PERST#.
+	 * The two radios share S4A, S5A, S6A, S8C and L16A. Keep these
+	 * voted during bringup even when only Bluetooth is active.
+	 */
+	wlan_en: regulator-wlan-en {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan_en";
+		vin-supply = <&vreg_l16a_3p3>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_en_default>;
+		gpio = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+	};
+
 	reserved-memory {
 		xbl_aop_mem: xbl-aop@80600000 {
 			reg = <0x0 0x80600000 0x0 0x260000>;
@@ -155,6 +176,11 @@
 	};
 };
 
+&adsp {
+	firmware-name = "qcom/sm8250/xiaomi/munch/adsp.mdt";
+	status = "okay";
+};
+
 &apps_rsc {
 	regulators-0 {
 		compatible = "qcom,pm8150-rpmh-regulators";
@@ -181,6 +207,7 @@
 
 		vreg_s4a_1p8: smps4 {
 			regulator-name = "vreg_s4a_1p8";
+			regulator-always-on;
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1920000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -191,6 +218,7 @@
 
 		vreg_s5a_1p9: smps5 {
 			regulator-name = "vreg_s5a_1p9";
+			regulator-always-on;
 			regulator-min-microvolt = <1900000>;
 			regulator-max-microvolt = <2040000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -198,6 +226,7 @@
 
 		vreg_s6a_0p95: smps6 {
 			regulator-name = "vreg_s6a_0p95";
+			regulator-always-on;
 			regulator-min-microvolt = <950000>;
 			regulator-max-microvolt = <1128000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -274,6 +303,7 @@
 		/* munch WLAN 3-antenna & BT ASD rail (munch-sm8250.dtsi pm8150_l16) */
 		vreg_l16a_3p3: ldo16 {
 			regulator-name = "vreg_l16a_3p3";
+			regulator-always-on;
 			regulator-min-microvolt = <3024000>;
 			regulator-max-microvolt = <3304000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
@@ -337,7 +367,9 @@
 
 		vreg_s8c_1p35: smps8 {
 			regulator-name = "vreg_s8c_1p35";
-			regulator-min-microvolt = <1200000>;
+			regulator-always-on;
+			/* QCA6390 RFA2 requires 1.35 V while enabled. */
+			regulator-min-microvolt = <1350000>;
 			regulator-max-microvolt = <1400000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
@@ -408,6 +440,11 @@
 			regulator-boot-on;
 		};
 	};
+};
+
+&cdsp {
+	firmware-name = "qcom/sm8250/xiaomi/munch/cdsp.mdt";
+	status = "okay";
 };
 
 &gmu {
@@ -486,6 +523,31 @@
 	status = "okay";
 };
 
+&pcie0 {
+	vddpe-3v3-supply = <&wlan_en>;
+	status = "okay";
+
+	pcie@0 {
+		device_type = "pci";
+		reg = <0 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		bus-range = <1 0xff>;
+
+		wifi@0 {
+			compatible = "pci17cb,1101";
+			reg = <0x10000 0 0 0 0>;
+		};
+	};
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
+
 &pm8150_gpios {
 	vol_up_n: vol-up-n-state {
 		pins = "gpio6";
@@ -536,6 +598,11 @@
 	status = "okay";
 };
 
+&slpi {
+	firmware-name = "qcom/sm8250/xiaomi/munch/slpi.mdt";
+	status = "okay";
+};
+
 /* IR blaster LED on QUPv3 SE2 SPI (0x988000) */
 &spi2 {
 	status = "okay";
@@ -580,6 +647,27 @@
 	/* Protect TrustZone-owned SPI/QUP GPIO ranges from XPU faults */
 	gpio-reserved-ranges = <28 4>, <40 4>;
 
+	bt_en_default: bt-en-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	bt_swctrl_default: bt-swctrl-default-state {
+		pins = "gpio124";
+		function = "gpio";
+		bias-disable;
+		input-enable;
+	};
+
+	wlan_en_default: wlan-en-default-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+	};
+
 	sde_dsi_active: sde-dsi-active-state {
 		pins = "gpio12";
 		function = "gpio";
@@ -613,6 +701,23 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-up;
+	};
+};
+
+&uart6 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,qca6390-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_en_default>, <&bt_swctrl_default>;
+		enable-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+		swctrl-gpios = <&tlmm 124 GPIO_ACTIVE_HIGH>;
+		/* Munch routes both AON and digital to PM8150 S6. */
+		vddaon-supply = <&vreg_s6a_0p95>;
+		vdddig-supply = <&vreg_s6a_0p95>;
+		vddasd-supply = <&vreg_l16a_3p3>;
+		max-speed = <3200000>;
 	};
 };
 
