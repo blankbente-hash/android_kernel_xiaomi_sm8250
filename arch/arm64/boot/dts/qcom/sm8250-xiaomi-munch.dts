@@ -662,6 +662,13 @@
 					#address-cells = <1>;
 					#size-cells = <0>;
 
+					port@0 {
+						reg = <0>;
+						typec_hs: endpoint {
+							remote-endpoint = <&usb_1_hs>;
+						};
+					};
+
 					port@2 {
 						reg = <2>;
 						typec_sbu: endpoint {
@@ -864,6 +871,12 @@
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
+
+	port {
+		usb_1_hs: endpoint {
+			remote-endpoint = <&typec_hs>;
+		};
+	};
 };
 
 &usb_1_hsphy {
