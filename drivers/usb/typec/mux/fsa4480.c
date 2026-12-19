@@ -185,6 +185,20 @@ static int fsa4480_probe(struct i2c_client *client)
 	struct typec_switch_desc sw_desc = { };
 	struct typec_mux_desc mux_desc = { };
 	struct fsa4480 *fsa;
+	const struct reg_sequence defaults[] = {
+		{ FSA4480_SLOW_L, 0x00 },
+		{ FSA4480_SLOW_R, 0x00 },
+		{ FSA4480_SLOW_MIC, 0x00 },
+		{ FSA4480_SLOW_SENSE, 0x00 },
+		{ FSA4480_SLOW_GND, 0x00 },
+		{ FSA4480_DELAY_L_R, 0x00 },
+		{ FSA4480_DELAY_L_MIC, 0x00 },
+		{ FSA4480_DELAY_L_SENSE, 0x00 },
+		{ FSA4480_DELAY_L_AGND, 0x09 },
+		{ FSA4480_SWITCH_SELECT, FSA4480_SEL_USB },
+		{ FSA4480_SWITCH_ENABLE, FSA4480_ENABLE_DEVICE | FSA4480_ENABLE_USB },
+	};
+	int ret;
 
 	fsa = devm_kzalloc(dev, sizeof(*fsa), GFP_KERNEL);
 	if (!fsa)
@@ -202,18 +216,9 @@ static int fsa4480_probe(struct i2c_client *client)
 	fsa->mode = TYPEC_STATE_SAFE;
 	fsa->orientation = TYPEC_ORIENTATION_NONE;
 
-	/* set default settings */
-	regmap_write(fsa->regmap, FSA4480_SLOW_L, 0x00);
-	regmap_write(fsa->regmap, FSA4480_SLOW_R, 0x00);
-	regmap_write(fsa->regmap, FSA4480_SLOW_MIC, 0x00);
-	regmap_write(fsa->regmap, FSA4480_SLOW_SENSE, 0x00);
-	regmap_write(fsa->regmap, FSA4480_SLOW_GND, 0x00);
-	regmap_write(fsa->regmap, FSA4480_DELAY_L_R, 0x00);
-	regmap_write(fsa->regmap, FSA4480_DELAY_L_MIC, 0x00);
-	regmap_write(fsa->regmap, FSA4480_DELAY_L_SENSE, 0x00);
-	regmap_write(fsa->regmap, FSA4480_DELAY_L_AGND, 0x09);
-	regmap_write(fsa->regmap, FSA4480_SWITCH_SELECT, FSA4480_SEL_USB);
-	regmap_write(fsa->regmap, FSA4480_SWITCH_ENABLE, fsa->cur_enable);
+	ret = regmap_multi_reg_write(fsa->regmap, defaults, ARRAY_SIZE(defaults));
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to initialize switch\n");
 
 	sw_desc.drvdata = fsa;
 	sw_desc.fwnode = dev_fwnode(dev);

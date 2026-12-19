@@ -255,8 +255,9 @@ static int qcom_pmic_typec_probe(struct platform_device *pdev)
 		goto fwnode_remove;
 	}
 
-	ret = qcom_pmic_typec_port_start(tcpm->pmic_typec_port,
-					 tcpm->tcpm_port);
+	ret = qcom_pmic_typec_port_start(tcpm->pmic_typec_port, tcpm->tcpm_port,
+			fwnode_property_match_string(tcpm->tcpc.fwnode,
+						     "power-role", "sink") >= 0);
 	if (ret)
 		goto fwnode_remove;
 

@@ -171,7 +171,7 @@ int qcom_pmic_typec_port_probe(struct platform_device *pdev,
 			       u32 base);
 
 int qcom_pmic_typec_port_start(struct pmic_typec_port *pmic_typec_port,
-			       struct tcpm_port *tcpm_port);
+			       struct tcpm_port *tcpm_port, bool sink_only);
 
 void qcom_pmic_typec_port_stop(struct pmic_typec_port *pmic_typec_port);
 

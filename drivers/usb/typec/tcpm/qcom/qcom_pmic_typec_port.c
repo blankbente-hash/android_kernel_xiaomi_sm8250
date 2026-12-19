@@ -441,7 +441,7 @@ done:
 	 TYPEC_DEBOUNCE_DONE_INT_EN)
 
 int qcom_pmic_typec_port_start(struct pmic_typec_port *pmic_typec_port,
-			       struct tcpm_port *tcpm_port)
+			       struct tcpm_port *tcpm_port, bool sink_only)
 {
 	int i;
 	int mask;
@@ -460,9 +460,10 @@ int qcom_pmic_typec_port_start(struct pmic_typec_port *pmic_typec_port,
 	if (ret)
 		goto done;
 
-	/* start in TRY_SNK mode */
+	/* Do not advertise Rp on a sink-only connector. */
 	ret = regmap_write(pmic_typec_port->regmap,
-			   pmic_typec_port->base + TYPEC_MODE_CFG_REG, EN_TRY_SNK);
+			   pmic_typec_port->base + TYPEC_MODE_CFG_REG,
+			   sink_only ? EN_SNK_ONLY : EN_TRY_SNK);
 	if (ret)
 		goto done;
 
