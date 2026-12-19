@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/qcom,pm8150b-charger.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm PM8150B SMB5 charger for low-power USB bringup
+
+maintainers:
+  - munch-6.6-rebase <munch-6.6@local>
+
+description: |
+  The charger child of the PM8150B PMIC monitors USB voltage and limits
+  firmware charging settings at probe. The referenced battery must supply
+  constant-charge-voltage-max-microvolt and constant-charge-current-max-microamp.
+  This local binding covers the low-power configuration on Xiaomi munch.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: qcom,pm8150b-charger
+
+  reg:
+    maxItems: 1
+
+  monitored-battery: true
+
+  input-current-limit-microamp:
+    minimum: 50000
+    maximum: 500000
+    multipleOf: 50000
+
+  io-channels:
+    maxItems: 1
+    description: PM8150B ADC5 USB input voltage divided by 16
+
+  io-channel-names:
+    const: usbin_v
+
+required:
+  - compatible
+  - reg
+  - monitored-battery
+  - input-current-limit-microamp
+  - io-channels
+  - io-channel-names
+
+additionalProperties: false
