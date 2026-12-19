@@ -33,6 +33,19 @@ config INPUT_88PM80X_ONKEY
 	  To compile this driver as a module, choose M here: the module
 	  will be called 88pm80x_onkey.
 
+config INPUT_AW86927
+	tristate "Awinic AW86927 LRA haptics"
+	depends on I2C && GPIOLIB
+	select INPUT_FF_MEMLESS
+	select REGMAP_I2C
+	help
+	  Enable rumble effects using the Awinic AW86927 haptic controller.
+	  The driver uploads a sine wave to SRAM and controls the actuator
+	  through the Linux input force feedback interface.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called aw86927.
+
 config INPUT_AB8500_PONKEY
 	tristate "AB8500 Pon (PowerOn) Key"
 	depends on AB8500_CORE
