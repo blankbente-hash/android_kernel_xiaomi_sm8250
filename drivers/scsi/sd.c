@@ -1302,6 +1302,11 @@ static blk_status_t sd_init_command(struct scsi_cmnd *cmd)
 {
 	struct request *rq = scsi_cmd_to_rq(cmd);
 
+	/* Keep the trial read-only even if userspace clears BLKROSET. */
+	if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL) &&
+	    req_op(rq) != REQ_OP_READ && req_op(rq) != REQ_OP_FLUSH)
+		return BLK_STS_IOERR;
+
 	switch (req_op(rq)) {
 	case REQ_OP_DISCARD:
 		switch (scsi_disk(rq->q->disk)->provisioning_mode) {
@@ -2777,6 +2782,12 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	struct scsi_device *sdp = sdkp->device;
 	struct scsi_mode_data data;
 	int old_wp = sdkp->write_prot;
+
+	if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL)) {
+		sdkp->write_prot = 1;
+		set_disk_ro(sdkp->disk, 1);
+		return;
+	}
 
 	set_disk_ro(sdkp->disk, 0);
 	if (sdp->skip_ms_page_3f) {

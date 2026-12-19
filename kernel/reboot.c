@@ -268,6 +268,10 @@ static void do_kernel_restart_prepare(void)
  */
 void kernel_restart(char *cmd)
 {
+	/* Never loop back into an incomplete lab userspace on init failure. */
+	if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
+		cmd = "bootloader";
+
 	kernel_restart_prepare(cmd);
 	do_kernel_restart_prepare();
 	migrate_to_reboot_cpu();

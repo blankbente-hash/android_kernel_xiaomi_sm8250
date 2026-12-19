@@ -292,3 +292,13 @@ config QCOM_INLINE_CRYPTO_ENGINE
 	select QCOM_SCM
 
 endmenu
+
+config MUNCH_ANDROID_TRIAL
+	bool "Read-only Android startup test on Xiaomi munch"
+	depends on ARCH_QCOM && BLK_DEV_SD=y
+	default n
+	help
+	  Only for the temporary Android bringup kernel. All SCSI disks
+	  are read-only. Restart into the bootloader after 95 seconds and
+	  send kernel restart requests there as well. Do not enable for
+	  normal Android or recovery images.
