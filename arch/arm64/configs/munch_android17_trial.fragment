@@ -1,4 +1,4 @@
-# Lab kernel only. Storage stays read-only and a timeout returns to fastboot.
+# Lab only. Read-only storage, optional automatic return to fastboot.
 CONFIG_MUNCH_ANDROID_TRIAL=y
 CONFIG_U_SERIAL_CONSOLE=y
 CONFIG_DMABUF_HEAPS_SYSTEM=y

@@ -299,6 +299,7 @@ config MUNCH_ANDROID_TRIAL
 	default n
 	help
 	  Only for the temporary Android bringup kernel. All SCSI disks
-	  are read-only. Restart into the bootloader after 95 seconds and
-	  send kernel restart requests there as well. Do not enable for
-	  normal Android or recovery images.
+	  are read-only. Kernel restart requests go to the bootloader.
+	  The default restart timer is 95 seconds. Set the kernel parameter
+	  munch_trial.timeout_sec to 1 through 3600 seconds to override it
+	  or 0 to disable it. Do not enable for normal Android or recovery.
