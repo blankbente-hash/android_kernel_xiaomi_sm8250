@@ -1,3 +1,51 @@
+# POCO F4 (munch) · Linux 6.6.144
+
+Experimental ARM64 bring-up for Xiaomi's Snapdragon 870 handset (SM8250-AC).
+The base is [Android Common Kernel android15-6.6](https://android.googlesource.com/kernel/common/+/5263ab2432735280df98d8e3577fd56879abf966).
+Android 17 refers to the target userspace. This is an independent development project.
+
+## Status
+
+The [board DTS](arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch.dts) and
+[config fragments](arch/arm64/configs) cover UFS, Samsung L11R OLED, Adreno 650,
+FocalTech touch, wireless, low-power USB input and haptics. Earlier RAM-only
+Android trials reached the setup screen with responsive touch. Brightness
+changes have caused transient display corruption. Camera support in this
+snapshot is experimental. Treat charging, suspend, thermal management and
+radio support as unqualified for daily use.
+
+## Build the trial kernel
+
+Use Linux, LLVM/Clang, LLD, make, bc, flex, bison, Perl, Python 3, OpenSSL
+and libelf development headers, plus device-tree-compiler. From this checkout
+with a separate, empty output directory, run under Bash
+
+```bash
+set -eu
+export ARCH=arm64 LLVM=1 LLVM_IAS=1
+out="$PWD/../out-munch-6.6"
+mkdir -p "$out"
+make O="$out" gki_defconfig
+KCONFIG_CONFIG="$out/.config" scripts/kconfig/merge_config.sh -m -O "$out" \
+    "$out/.config" arch/arm64/configs/munch_{6.6_phase1,6.6_phase4,android17_trial}.fragment
+make O="$out" olddefconfig
+make O="$out" DTC_FLAGS=-@ -j4 Image.gz qcom/sm8250-xiaomi-munch.dtb
+```
+
+Outputs are under `arch/arm64/boot/` in the output directory.
+The trial config enables special storage and reboot behavior in
+[the lab driver](drivers/soc/qcom/munch_trial.c). It requires matching
+first-stage init and device-specific partition checks. Do not substitute
+these artifacts into a daily-use ROM or recovery.
+
+See **android_device_xiaomi_munch** and **android_vendor_xiaomi_munch**
+on branch `android-17` for the V44 integration. Review
+[credits and the revision map](MUNCH_HISTORY.md) before redistributing changes.
+Keep patches focused and record upstream revisions, hardware tested and any
+remaining regressions. Remove identifying data from diagnostic reports.
+
+---
+
 # How do I submit patches to Android Common Kernels
 
 1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
