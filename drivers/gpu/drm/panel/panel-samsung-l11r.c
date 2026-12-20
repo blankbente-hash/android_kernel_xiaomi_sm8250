@@ -12,8 +12,10 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -31,6 +33,10 @@ struct samsung_l11r {
 	struct regulator_bulk_data supplies[3];
 	struct gpio_desc *reset_gpio;
 	enum drm_panel_orientation orientation;
+	struct mutex bl_lock;
+	struct delayed_work dimming_work;
+	unsigned long next_bl_report;
+	bool lit;
 	bool prepared;
 	bool enabled;
 };
@@ -281,6 +287,43 @@ err_unprepare:
 	return ret;
 }
 
+/*
+ * The stock l11r sequence enables BCTRL + DD 120 ms after first light.
+ * Keep brightness and display-control transactions in the same HS mode.
+ */
+static void samsung_l11r_dimming_work(struct work_struct *work)
+{
+	struct samsung_l11r *ctx = container_of(to_delayed_work(work),
+					      struct samsung_l11r, dimming_work);
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	const u8 control = 0x28;
+	unsigned long flags;
+	ssize_t ret;
+
+	mutex_lock(&ctx->bl_lock);
+	if (ctx->enabled && ctx->lit) {
+		flags = dsi->mode_flags;
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					 &control, sizeof(control));
+		dsi->mode_flags = flags;
+		if (ret < 0)
+			dev_warn_ratelimited(&dsi->dev, "Dimming failed: %zd\n", ret);
+		else if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
+			dev_info(&dsi->dev, "l11r panel dimming enabled\n");
+	}
+	mutex_unlock(&ctx->bl_lock);
+}
+
+static void samsung_l11r_stop_backlight(struct samsung_l11r *ctx)
+{
+	mutex_lock(&ctx->bl_lock);
+	ctx->enabled = false;
+	ctx->lit = false;
+	mutex_unlock(&ctx->bl_lock);
+	cancel_delayed_work_sync(&ctx->dimming_work);
+}
+
 static int samsung_l11r_enable(struct drm_panel *panel)
 {
 	struct samsung_l11r *ctx = to_samsung_l11r(panel);
@@ -317,7 +360,10 @@ static int samsung_l11r_enable(struct drm_panel *panel)
 	if (ret < 0)
 		dev_warn(dev, "Failed to set initial brightness %u: %d\n", br, ret);
 
+	mutex_lock(&ctx->bl_lock);
 	ctx->enabled = true;
+	ctx->next_bl_report = jiffies;
+	mutex_unlock(&ctx->bl_lock);
 	return 0;
 }
 
@@ -331,7 +377,7 @@ static int samsung_l11r_disable(struct drm_panel *panel)
 	if (!ctx->enabled)
 		return 0;
 
-	ctx->enabled = false;
+	samsung_l11r_stop_backlight(ctx);
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_off(dsi);
@@ -356,6 +402,7 @@ static int samsung_l11r_unprepare(struct drm_panel *panel)
 	if (!ctx->prepared)
 		return 0;
 
+	samsung_l11r_stop_backlight(ctx);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	msleep(10);
 	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
@@ -408,15 +455,34 @@ static int samsung_l11r_bl_update_status(struct backlight_device *bl)
 	struct samsung_l11r *ctx = bl_get_data(bl);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	u16 brightness = backlight_get_brightness(bl);
-	int ret;
+	unsigned long flags;
+	int ret = 0;
 
-	if (!ctx->prepared)
-		return 0;
+	/* Drain a pending first-light transition before starting a new one. */
+	if (!brightness)
+		cancel_delayed_work_sync(&ctx->dimming_work);
 
+	mutex_lock(&ctx->bl_lock);
+	if (!ctx->enabled)
+		goto out;
+	flags = dsi->mode_flags;
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
+	dsi->mode_flags = flags;
+	if (ret) {
+		dev_warn_ratelimited(&dsi->dev, "l11r brightness write failed: %d\n", ret);
+		goto out;
+	}
+	if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL) &&
+	    time_after_eq(jiffies, ctx->next_bl_report)) {
+		ctx->next_bl_report = jiffies + HZ;
+		dev_info(&dsi->dev, "l11r brightness %u\n", brightness);
+	}
+	if (brightness && !ctx->lit)
+		mod_delayed_work(system_wq, &ctx->dimming_work, msecs_to_jiffies(120));
+	ctx->lit = brightness != 0;
+out:
+	mutex_unlock(&ctx->bl_lock);
 	return ret;
 }
 
@@ -491,6 +557,8 @@ static int samsung_l11r_probe(struct mipi_dsi_device *dsi)
 		       DRM_MODE_CONNECTOR_DSI);
 	ctx->panel.prepare_prev_first = true;
 
+	mutex_init(&ctx->bl_lock);
+	INIT_DELAYED_WORK(&ctx->dimming_work, samsung_l11r_dimming_work);
 	ctx->panel.backlight = samsung_l11r_create_backlight(ctx);
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
@@ -513,6 +581,7 @@ static void samsung_l11r_remove(struct mipi_dsi_device *dsi)
 	struct samsung_l11r *ctx = mipi_dsi_get_drvdata(dsi);
 	int ret;
 
+	samsung_l11r_stop_backlight(ctx);
 	ret = mipi_dsi_detach(dsi);
 	if (ret < 0)
 		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
