@@ -198,6 +198,16 @@ config VIDEO_IMX415
 	  This is a Video4Linux2 sensor driver for the Sony
 	  IMX415 camera.
 
+config VIDEO_IMX596
+	tristate "Sony IMX596 sensor support"
+	depends on I2C && VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX596 20MP front camera sensor.
+
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx415.
 

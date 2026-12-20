@@ -1007,6 +1007,13 @@ config REGULATOR_PWM
 	  This driver supports PWM controlled voltage regulators. PWM
 	  duty cycle can increase or decrease the voltage.
 
+config REGULATOR_QCOM_PM8008
+	tristate "Qualcomm PM8008 camera PMIC regulator driver"
+	depends on MFD_QCOM_PM8008 || COMPILE_TEST
+	help
+	  This driver supports the chip enable and seven LDO regulators
+	  integrated into the Qualcomm PM8008 camera PMIC.
+
 config REGULATOR_QCOM_REFGEN
 	tristate "Qualcomm REFGEN regulator driver"
 	depends on ARCH_QCOM || COMPILE_TEST

@@ -1710,6 +1710,7 @@ static int ov8856_identify_module(struct ov8856 *ov8856)
 	}
 
 	ov8856->identified = true;
+	dev_info(&client->dev, "identified ov8856 chip id 0x%06x\n", val);
 
 	return 0;
 }
@@ -2136,6 +2137,9 @@ static int __maybe_unused ov8856_suspend(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ov8856 *ov8856 = to_ov8856(sd);
 
+	if (pm_runtime_suspended(dev))
+		return 0;
+
 	mutex_lock(&ov8856->mutex);
 	if (ov8856->streaming)
 		ov8856_stop_streaming(ov8856);
@@ -2151,6 +2155,9 @@ static int __maybe_unused ov8856_resume(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ov8856 *ov8856 = to_ov8856(sd);
 	int ret;
+
+	if (pm_runtime_suspended(dev))
+		return 0;
 
 	mutex_lock(&ov8856->mutex);
 
@@ -2374,7 +2381,7 @@ static int ov8856_get_hwcfg(struct ov8856 *ov8856, struct device *dev)
 		goto check_hwcfg_error;
 	}
 
-	dev_dbg(dev, "Using %u data lanes\n", ov8856->cur_mode->data_lanes);
+	dev_dbg(dev, "Using %u data lanes\n", bus_cfg.bus.mipi_csi2.num_data_lanes);
 
 	if (bus_cfg.bus.mipi_csi2.num_data_lanes == 2)
 		ov8856->priv_lane = &lane_cfg_2;
