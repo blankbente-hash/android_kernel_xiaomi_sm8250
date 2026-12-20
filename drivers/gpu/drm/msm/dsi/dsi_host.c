@@ -9,6 +9,7 @@
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
@@ -176,6 +177,7 @@ struct msm_dsi_host {
 	bool cphy_mode;
 
 	u32 dma_cmd_ctrl_restore;
+	bool reuse_active_link;
 
 	bool registered;
 	bool power_on;
@@ -1516,6 +1518,9 @@ static void dsi_timeout_status(struct msm_dsi_host *msm_host)
 	status = dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS);
 
 	if (status) {
+		if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
+			dev_warn_ratelimited(&msm_host->pdev->dev,
+					     "munch DSI timeout register %#x\n", status);
 		dsi_write(msm_host, REG_DSI_TIMEOUT_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_TIMEOUT;
 	}
@@ -1545,6 +1550,9 @@ static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 
 	/* fifo underflow, overflow */
 	if (status) {
+		if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
+			dev_warn_ratelimited(&msm_host->pdev->dev,
+					     "munch DSI FIFO register %#x\n", status);
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
 		if (status & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
@@ -2064,6 +2072,8 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+	u32 status;
+	int ret;
 
 	/* TODO: make sure dsi_cmd_mdp is idle.
 	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
@@ -2075,9 +2085,33 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 	 * mdss interrupt is generated in mdp core clock domain
 	 * mdp clock need to be enabled to receive dsi interrupt
 	 */
-	pm_runtime_get_sync(&msm_host->pdev->dev);
-	cfg_hnd->ops->link_clk_set_rate(msm_host);
-	cfg_hnd->ops->link_clk_enable(msm_host);
+	/*
+	 * On command-mode panels the powered host holds the link clocks and
+	 * OPP vote until power_off. Avoid changing rates or dropping that
+	 * vote underneath a frame during panel brightness/dimming writes.
+	 */
+	msm_host->reuse_active_link = msm_host->power_on && msm_host->enabled &&
+		!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) && msg->tx_buf &&
+		((msg->type == MIPI_DSI_DCS_LONG_WRITE && msg->tx_len == 3 &&
+		  *(const u8 *)msg->tx_buf == MIPI_DCS_SET_DISPLAY_BRIGHTNESS) ||
+		 (msg->type == MIPI_DSI_DCS_SHORT_WRITE_PARAM && msg->tx_len == 2 &&
+		  *(const u8 *)msg->tx_buf == MIPI_DCS_WRITE_CONTROL_DISPLAY));
+	if (msm_host->reuse_active_link) {
+		ret = read_poll_timeout(dsi_read, status,
+					!(status & DSI_STATUS0_CMD_MODE_MDP_BUSY),
+					50, 20000, false, msm_host, REG_DSI_STATUS0);
+		if (ret) {
+			dev_warn_ratelimited(&msm_host->pdev->dev,
+					     "munch DSI brightness busy %#x\n", status);
+			return ret;
+		}
+		if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
+			dev_info_once(&msm_host->pdev->dev, "munch DSI idle brightness path\n");
+	} else {
+		pm_runtime_get_sync(&msm_host->pdev->dev);
+		cfg_hnd->ops->link_clk_set_rate(msm_host);
+		cfg_hnd->ops->link_clk_enable(msm_host);
+	}
 
 	/* TODO: vote for bus bandwidth */
 
@@ -2108,8 +2142,10 @@ void msm_dsi_host_xfer_restore(struct mipi_dsi_host *host,
 
 	/* TODO: unvote for bus bandwidth */
 
-	cfg_hnd->ops->link_clk_disable(msm_host);
-	pm_runtime_put(&msm_host->pdev->dev);
+	if (!msm_host->reuse_active_link) {
+		cfg_hnd->ops->link_clk_disable(msm_host);
+		pm_runtime_put(&msm_host->pdev->dev);
+	}
 }
 
 int msm_dsi_host_cmd_tx(struct mipi_dsi_host *host,
