@@ -627,9 +627,43 @@ static inline void smp_prepare_cpus(unsigned int maxcpus) { }
  * parsing is performed in place, and we should allow a component to
  * store reference of name/value for future reference.
  */
+static void __init fixup_mainline_android_cmdline(char *buf, size_t max_len)
+{
+	/*
+	 * Qualcomm/Xiaomi ABL appends CAF-era androidboot.boot_devices=soc/1d84000.ufshc
+	 * and androidboot.fstab_suffix=default after vendor_cmdline. On mainline SM8250
+	 * DT, the UFS controller lives under soc@0/1d84000.ufshc and LineageOS uses
+	 * fstab.munch. Android init's GetBootDevices() reads /proc/cmdline before
+	 * /proc/bootconfig, so rewrite ABL's tokens in place before saved_command_line.
+	 */
+	static const char old_bd[] = "androidboot.boot_devices=soc/1d84000.ufshc";
+	static const char new_bd[] = "androidboot.boot_devices=soc@0/1d84000.ufshc";
+	static const char old_fs[] = "androidboot.fstab_suffix=default";
+	static const char new_fs[] = "androidboot.fstab_suffix=munch";
+	char *p;
+
+	while ((p = strstr(buf, old_fs)) != NULL) {
+		size_t tail = strlen(p + sizeof(old_fs) - 1) + 1;
+
+		memcpy(p, new_fs, sizeof(new_fs) - 1);
+		memmove(p + sizeof(new_fs) - 1, p + sizeof(old_fs) - 1, tail);
+	}
+	while ((p = strstr(buf, old_bd)) != NULL) {
+		size_t diff = (sizeof(new_bd) - 1) - (sizeof(old_bd) - 1);
+		size_t tail = strlen(p + sizeof(old_bd) - 1) + 1;
+
+		if (strlen(buf) + diff >= max_len)
+			break;
+		memmove(p + sizeof(new_bd) - 1, p + sizeof(old_bd) - 1, tail);
+		memcpy(p, new_bd, sizeof(new_bd) - 1);
+	}
+}
+
 static void __init setup_command_line(char *command_line)
 {
 	size_t len, xlen = 0, ilen = 0;
+
+	fixup_mainline_android_cmdline(boot_command_line, COMMAND_LINE_SIZE);
 
 	if (extra_command_line)
 		xlen = strlen(extra_command_line);

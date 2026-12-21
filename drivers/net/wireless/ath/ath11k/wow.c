@@ -669,6 +669,13 @@ static int ath11k_wow_set_keepalive(struct ath11k *ar,
 int ath11k_wow_op_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan)
 {
+	/* Keep QCA6390 live in D0/M0 across s2idle so Wi-Fi stays connected while screen is off */
+	return 0;
+}
+
+static int __maybe_unused ath11k_wow_op_suspend_unused(struct ieee80211_hw *hw,
+			  struct cfg80211_wowlan *wowlan)
+{
 	struct ath11k *ar = hw->priv;
 	int ret;
 
@@ -774,6 +781,12 @@ void ath11k_wow_op_set_wakeup(struct ieee80211_hw *hw, bool enabled)
 
 int ath11k_wow_op_resume(struct ieee80211_hw *hw)
 {
+	/* QCA6390 remained live in D0/M0 across s2idle */
+	return 0;
+}
+
+static int __maybe_unused ath11k_wow_op_resume_unused(struct ieee80211_hw *hw)
+{
 	struct ath11k *ar = hw->priv;
 	int ret;
 
@@ -871,6 +884,16 @@ int ath11k_wow_init(struct ath11k *ar)
 	ar->wow.max_num_patterns = ATH11K_WOW_PATTERNS;
 	ar->wow.wowlan_support.n_patterns = ar->wow.max_num_patterns;
 	ar->hw->wiphy->wowlan = &ar->wow.wowlan_support;
+
+	/* Enable WoWLAN 'any' by default so cfg80211/mac80211 keeps Wi-Fi associated during s2idle */
+	if (!ar->hw->wiphy->wowlan_config) {
+		struct cfg80211_wowlan *wow = kzalloc(sizeof(*wow), GFP_KERNEL);
+
+		if (wow) {
+			wow->any = true;
+			ar->hw->wiphy->wowlan_config = wow;
+		}
+	}
 
 	device_set_wakeup_capable(ar->ab->dev, true);
 

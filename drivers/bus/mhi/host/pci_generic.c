@@ -10,12 +10,14 @@
 
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/iommu.h>
 #include <linux/mhi.h>
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/pm_runtime.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
+#include "internal.h"
 
 #define MHI_PCI_DEFAULT_BAR_NUM 0
 
@@ -46,8 +48,12 @@ struct mhi_pci_dev_info {
 	const char *edl;
 	unsigned int bar_num;
 	unsigned int dma_data_width;
+	dma_addr_t iova_start;
 	unsigned int mru_default;
 	bool sideband_wake;
+	bool async_boot;
+	bool shared_msi;
+	bool no_m3_suspend;
 };
 
 #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
@@ -240,14 +246,18 @@ struct mhi_pci_dev_info {
 	}
 
 static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 0),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 0),
 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_UL(10, "EFS", 64, 0),
+	MHI_CHANNEL_CONFIG_DL(11, "EFS", 64, 0),
 	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
 	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
 	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
 	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
-	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
-	MHI_CHANNEL_CONFIG_DL_AUTOQUEUE(21, "IPCR", 8, 0),
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 32, 0),
+	MHI_CHANNEL_CONFIG_DL_AUTOQUEUE(21, "IPCR", 32, 0),
 	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
 	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
 	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
@@ -271,7 +281,7 @@ static struct mhi_event_config modem_qcom_v1_mhi_events[] = {
 
 static const struct mhi_controller_config modem_qcom_v1_mhiv_config = {
 	.max_channels = 128,
-	.timeout_ms = 8000,
+	.timeout_ms = 20000,
 	.num_channels = ARRAY_SIZE(modem_qcom_v1_mhi_channels),
 	.ch_cfg = modem_qcom_v1_mhi_channels,
 	.num_events = ARRAY_SIZE(modem_qcom_v1_mhi_events),
@@ -288,15 +298,63 @@ static const struct mhi_pci_dev_info mhi_qcom_sdx65_info = {
 	.sideband_wake = false,
 };
 
+static const struct mhi_channel_config modem_qcom_sdx55_mhi_channels[] = {
+	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 0),
+	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 0),
+	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+	MHI_CHANNEL_CONFIG_UL(10, "EFS", 64, 0),
+	MHI_CHANNEL_CONFIG_DL(11, "EFS", 64, 0),
+	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
+	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_DL_AUTOQUEUE(21, "IPCR", 64, 0),
+	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
+	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
+	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
+	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
+	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 4),
+	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 5),
+};
+
+static struct mhi_event_config modem_qcom_sdx55_mhi_events[] = {
+	/* ring 0: control + state/EE + SAHARA/EFS/QMI/IPCR events (proven alive in V51) */
+	MHI_EVENT_CONFIG_CTRL(0, 256),
+	/* ring 1: DIAG dedicated event ring */
+	MHI_EVENT_CONFIG_DATA(1, 128),
+	/* ring 2/3: SW IP data rings */
+	MHI_EVENT_CONFIG_SW_DATA(2, 256),
+	MHI_EVENT_CONFIG_SW_DATA(3, 256),
+	/* ring 4/5: HW IP data rings (QMAP/RMNET cellular data via mhi_net) */
+	MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
+	MHI_EVENT_CONFIG_HW_DATA(5, 2048, 101),
+};
+
+static const struct mhi_controller_config modem_qcom_sdx55_config = {
+	.max_channels = 128,
+	.timeout_ms = 20000,
+	.num_channels = ARRAY_SIZE(modem_qcom_sdx55_mhi_channels),
+	.ch_cfg = modem_qcom_sdx55_mhi_channels,
+	.num_events = ARRAY_SIZE(modem_qcom_sdx55_mhi_events),
+	.event_cfg = modem_qcom_sdx55_mhi_events,
+};
+
 static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
 	.name = "qcom-sdx55m",
 	.fw = "qcom/sdx55m/sbl1.mbn",
 	.edl = "qcom/sdx55m/edl.mbn",
-	.config = &modem_qcom_v1_mhiv_config,
+	.config = &modem_qcom_sdx55_config,
 	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
-	.dma_data_width = 32,
+	/* Match CLO kona-mhi.dtsi qcom,iommu-dma-addr-pool = <0x20000000 0x1fffffff> */
+	.dma_data_width = 30,
+	.iova_start = 0x20000000,
 	.mru_default = 32768,
 	.sideband_wake = false,
+	.async_boot = true,
+	.shared_msi = false,
+	.no_m3_suspend = true,
 };
 
 static const struct mhi_pci_dev_info mhi_qcom_sdx24_info = {
@@ -592,7 +650,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
 	{ PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0304),
 		.driver_data = (kernel_ulong_t) &mhi_qcom_sdx24_info },
 	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c),
-		.driver_data = (kernel_ulong_t) &mhi_foxconn_sdx55_info },
+		.driver_data = (kernel_ulong_t) &mhi_qcom_sdx55_info },
 	/* EM919x (sdx55), use the same vid:pid as qcom-sdx55m */
 	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, 0x18d7, 0x0200),
 		.driver_data = (kernel_ulong_t) &mhi_sierra_em919x_info },
@@ -688,7 +746,10 @@ struct mhi_pci_device {
 	struct pci_saved_state *pci_state;
 	struct work_struct recovery_work;
 	struct timer_list health_check_timer;
+	struct timer_list ev_poll_timer;
 	unsigned long status;
+	bool async_boot;
+	bool no_m3_suspend;
 };
 
 static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
@@ -789,10 +850,11 @@ static int mhi_pci_claim(struct mhi_controller *mhi_cntrl,
 }
 
 static int mhi_pci_get_irqs(struct mhi_controller *mhi_cntrl,
-			    const struct mhi_controller_config *mhi_cntrl_config)
+			    const struct mhi_controller_config *mhi_cntrl_config,
+			    bool shared_msi)
 {
 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
-	int nr_vectors, i;
+	int nr_vectors, max_vectors, i;
 	int *irq;
 
 	/*
@@ -800,8 +862,9 @@ static int mhi_pci_get_irqs(struct mhi_controller *mhi_cntrl,
 	 * No explicit pci_free_irq_vectors required, done by pcim_release.
 	 */
 	mhi_cntrl->nr_irqs = 1 + mhi_cntrl_config->num_events;
+	max_vectors = shared_msi ? 1 : mhi_cntrl->nr_irqs;
 
-	nr_vectors = pci_alloc_irq_vectors(pdev, 1, mhi_cntrl->nr_irqs, PCI_IRQ_MSI);
+	nr_vectors = pci_alloc_irq_vectors(pdev, 1, max_vectors, PCI_IRQ_MSI);
 	if (nr_vectors < 0) {
 		dev_err(&pdev->dev, "Error allocating MSI vectors %d\n",
 			nr_vectors);
@@ -897,6 +960,19 @@ err_try_reset:
 		dev_err(&pdev->dev, "Recovery failed: %d\n", err);
 }
 
+static void ev_poll_cb(struct timer_list *t)
+{
+	struct mhi_pci_device *mhi_pdev = from_timer(mhi_pdev, t, ev_poll_timer);
+	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+
+	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
+	    test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
+		return;
+
+	mhi_diag_and_poll(mhi_cntrl, false);
+	mod_timer(&mhi_pdev->ev_poll_timer, jiffies + msecs_to_jiffies(5));
+}
+
 static void health_check(struct timer_list *t)
 {
 	struct mhi_pci_device *mhi_pdev = from_timer(mhi_pdev, t, health_check_timer);
@@ -907,9 +983,71 @@ static void health_check(struct timer_list *t)
 		return;
 
 	if (!mhi_pci_is_alive(mhi_cntrl)) {
+		static int dead_ticks;
+
+		if (++dead_ticks <= 3 && mhi_cntrl->ee == MHI_EE_PBL) {
+			dev_warn(mhi_cntrl->cntrl_dev,
+				 "Device transient link drop during PBL->SBL (%d/3), deferring recovery\n",
+				 dead_ticks);
+			mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
+			return;
+		}
 		dev_err(mhi_cntrl->cntrl_dev, "Device died\n");
 		queue_work(system_long_wq, &mhi_pdev->recovery_work);
 		return;
+	}
+
+	{
+		static int hc_ticks;
+
+		if (++hc_ticks == 3 && mhi_cntrl->ee != MHI_EE_AMSS &&
+		    mhi_cntrl->ee != MHI_EE_SBL) {
+			struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+			u32 mhist = 0, mhictrl = 0, mhicfg = 0, ccabap = 0, ecabap = 0;
+			u32 ctrlbase = 0, ctrllim = 0;
+			u32 bhiee = 0, bhist = 0, bhierr = 0;
+			u32 msi_lo = 0, msi_hi = 0;
+			u16 msi_flags = 0;
+
+			if (pdev->msi_cap) {
+				pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_FLAGS, &msi_flags);
+				pci_read_config_dword(pdev, pdev->msi_cap + PCI_MSI_ADDRESS_LO, &msi_lo);
+				if (msi_flags & PCI_MSI_FLAGS_64BIT)
+					pci_read_config_dword(pdev, pdev->msi_cap + PCI_MSI_ADDRESS_HI, &msi_hi);
+			}
+			if (mhi_cntrl->regs) {
+				mhicfg = readl(mhi_cntrl->regs + 0x10);
+				mhictrl = readl(mhi_cntrl->regs + 0x38);
+				mhist = readl(mhi_cntrl->regs + 0x48);
+				ccabap = readl(mhi_cntrl->regs + 0x58);
+				ecabap = readl(mhi_cntrl->regs + 0x60);
+				ctrlbase = readl(mhi_cntrl->regs + 0x80);
+				ctrllim = readl(mhi_cntrl->regs + 0x88);
+			}
+			if (mhi_cntrl->bhi) {
+				bhiee = readl(mhi_cntrl->bhi + 0x28);
+				bhist = readl(mhi_cntrl->bhi + 0x2c);
+				bhierr = readl(mhi_cntrl->bhi + 0x30);
+			}
+			dev_info(mhi_cntrl->cntrl_dev,
+				 "mhi health diag: ee=%d pm=0x%x dev_st=%d nr_irqs=%u msi=0x%x@0x%x:%08x cfg=0x%x cc=0x%x ec=0x%x base=0x%x..0x%x mhist=0x%x mhictrl=0x%x bhiee=0x%x bhist=0x%x bhierr=0x%x\n",
+				 mhi_cntrl->ee, mhi_cntrl->pm_state,
+				 mhi_cntrl->dev_state, (unsigned int)mhi_cntrl->nr_irqs,
+				 msi_flags, msi_hi, msi_lo, mhicfg, ccabap, ecabap,
+				 ctrlbase, ctrllim, mhist, mhictrl,
+				 bhiee, bhist, bhierr);
+			mhi_diag_and_poll(mhi_cntrl, true);
+		}
+	}
+
+	if (mhi_cntrl->ee == MHI_EE_SBL && mhi_cntrl->bhi) {
+		enum mhi_ee_type hw_ee = mhi_get_exec_env(mhi_cntrl);
+
+		if (hw_ee == MHI_EE_AMSS) {
+			dev_info(mhi_cntrl->cntrl_dev,
+				 "SDX55M BHI_EXECENV=AMSS while local ee=SBL, queueing Mission Mode\n");
+			mhi_queue_state_transition(mhi_cntrl, DEV_ST_TRANSITION_MISSION_MODE);
+		}
 	}
 
 	/* reschedule in two seconds */
@@ -924,7 +1062,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	struct mhi_controller *mhi_cntrl;
 	int err;
 
-	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
+	dev_info(&pdev->dev, "MHI PCI device found: %s (vid=0x%04x pid=0x%04x svid=0x%04x spid=0x%04x async=%d fw=%s)\n",
+		 info->name, pdev->vendor, pdev->device,
+		 pdev->subsystem_vendor, pdev->subsystem_device,
+		 info->async_boot, info->fw ? info->fw : "none");
 
 	/* mhi_pdev.mhi_cntrl must be zero-initialized */
 	mhi_pdev = devm_kzalloc(&pdev->dev, sizeof(*mhi_pdev), GFP_KERNEL);
@@ -933,12 +1074,15 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
 	timer_setup(&mhi_pdev->health_check_timer, health_check, 0);
+	timer_setup(&mhi_pdev->ev_poll_timer, ev_poll_cb, 0);
+	mhi_pdev->async_boot = info->async_boot;
+	mhi_pdev->no_m3_suspend = info->no_m3_suspend;
 
 	mhi_cntrl_config = info->config;
 	mhi_cntrl = &mhi_pdev->mhi_cntrl;
 
 	mhi_cntrl->cntrl_dev = &pdev->dev;
-	mhi_cntrl->iova_start = 0;
+	mhi_cntrl->iova_start = info->iova_start;
 	mhi_cntrl->iova_stop = (dma_addr_t)DMA_BIT_MASK(info->dma_data_width);
 	mhi_cntrl->fw_image = info->fw;
 	mhi_cntrl->edl_image = info->edl;
@@ -960,9 +1104,34 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	if (err)
 		return err;
 
-	err = mhi_pci_get_irqs(mhi_cntrl, mhi_cntrl_config);
+	err = mhi_pci_get_irqs(mhi_cntrl, mhi_cntrl_config, info->shared_msi);
 	if (err)
 		return err;
+
+	if (info->async_boot && pdev->msi_cap) {
+		u16 msi_flags = 0, msi_data = 0;
+		u32 msi_lo = 0, msi_hi = 0;
+		u64 msi_addr;
+		struct iommu_domain *dom = iommu_get_domain_for_dev(&pdev->dev);
+
+		pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_FLAGS, &msi_flags);
+		pci_read_config_dword(pdev, pdev->msi_cap + PCI_MSI_ADDRESS_LO, &msi_lo);
+		if (msi_flags & PCI_MSI_FLAGS_64BIT) {
+			pci_read_config_dword(pdev, pdev->msi_cap + PCI_MSI_ADDRESS_HI, &msi_hi);
+			pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_DATA_64, &msi_data);
+		} else {
+			pci_read_config_word(pdev, pdev->msi_cap + PCI_MSI_DATA_32, &msi_data);
+		}
+		msi_addr = ((u64)msi_hi << 32) | msi_lo;
+		dev_info(&pdev->dev, "SDX55M MSI cfg: flags=0x%x addr=0x%llx data=0x%x dom=%d\n",
+			 msi_flags, msi_addr, msi_data, !!dom);
+		if (dom && msi_addr && !iommu_iova_to_phys(dom, msi_addr & PAGE_MASK)) {
+			int mret = iommu_map(dom, msi_addr & PAGE_MASK, msi_addr & PAGE_MASK,
+					     PAGE_SIZE, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+			dev_info(&pdev->dev, "SDX55M mapped MSI page 0x%llx in SMMU: rc=%d\n",
+				 msi_addr & PAGE_MASK, mret);
+		}
+	}
 
 	pci_set_drvdata(pdev, mhi_pdev);
 
@@ -984,7 +1153,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		goto err_unregister;
 	}
 
-	err = mhi_sync_power_up(mhi_cntrl);
+	if (info->async_boot)
+		err = mhi_async_power_up(mhi_cntrl);
+	else
+		err = mhi_sync_power_up(mhi_cntrl);
 	if (err) {
 		dev_err(&pdev->dev, "failed to power up MHI controller\n");
 		goto err_unprepare;
@@ -994,9 +1166,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 
 	/* start health check */
 	mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
+	if (mhi_pdev->async_boot)
+		mod_timer(&mhi_pdev->ev_poll_timer, jiffies + msecs_to_jiffies(200));
 
-	/* Only allow runtime-suspend if PME capable (for wakeup) */
-	if (pci_pme_capable(pdev, PCI_D3hot)) {
+	/* Only allow runtime-suspend if PME capable and not waiting on userspace SBL Sahara */
+	if (pci_pme_capable(pdev, PCI_D3hot) && !info->async_boot) {
 		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
 		pm_runtime_use_autosuspend(&pdev->dev);
 		pm_runtime_mark_last_busy(&pdev->dev);
@@ -1018,6 +1192,7 @@ static void mhi_pci_remove(struct pci_dev *pdev)
 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 
+	del_timer_sync(&mhi_pdev->ev_poll_timer);
 	del_timer_sync(&mhi_pdev->health_check_timer);
 	cancel_work_sync(&mhi_pdev->recovery_work);
 
@@ -1228,13 +1403,39 @@ err_recovery:
 
 static int  __maybe_unused mhi_pci_suspend(struct device *dev)
 {
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+
+	if (mhi_pdev->no_m3_suspend) {
+		struct pci_dev *pdev = to_pci_dev(dev);
+
+		del_timer(&mhi_pdev->health_check_timer);
+		/*
+		 * Keep SDX55M in D0/M0 during s2idle: pci_save_state() marks
+		 * state_saved so pci_pm_suspend_noirq() skips pci_prepare_to_sleep()
+		 * and leaves endpoint + root port in D0 while qcom_pcie keeps
+		 * the link active, avoiding the 20s M3 timeout freeze loop.
+		 */
+		pci_save_state(pdev);
+		return 0;
+	}
+
 	pm_runtime_disable(dev);
 	return mhi_pci_runtime_suspend(dev);
 }
 
 static int __maybe_unused mhi_pci_resume(struct device *dev)
 {
+	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 	int ret;
+
+	if (mhi_pdev->no_m3_suspend) {
+		if (test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) &&
+		    mhi_cntrl->ee == MHI_EE_AMSS)
+			mod_timer(&mhi_pdev->health_check_timer,
+				  jiffies + HEALTH_CHECK_PERIOD);
+		return 0;
+	}
 
 	/* Depending the platform, device may have lost power (d3cold), we need
 	 * to resume it now to check its state and recover when necessary.

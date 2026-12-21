@@ -48,7 +48,12 @@ static inline struct samsung_l11r *to_samsung_l11r(struct drm_panel *panel)
 
 static const struct drm_display_mode samsung_l11r_modes[] = {
 	{
-		/* 1080x2400 @ 120Hz (preferred, avoids 60Hz E4 flicker) */
+		/*
+		 * 1080x2400 @ 120Hz only: avoids 60Hz Samsung E4 panel flicker
+		 * and prevents Android DisplayModeDirector from triggering
+		 * destructive 120Hz<->60Hz full-panel modesets (black flash /
+		 * GRAM static) when 30fps camera/video streams start or switch.
+		 */
 		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
 		.hdisplay = 1080,
 		.hsync_start = 1080 + 16,
@@ -61,21 +66,6 @@ static const struct drm_display_mode samsung_l11r_modes[] = {
 		.width_mm = 70,
 		.height_mm = 155,
 		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-	},
-	{
-		/* 1080x2400 @ 60Hz */
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 600 + 32 + 560) * 60 / 1000,
-		.hdisplay = 1080,
-		.hsync_start = 1080 + 16,
-		.hsync_end = 1080 + 16 + 8,
-		.htotal = 1080 + 16 + 8 + 8,
-		.vdisplay = 2400,
-		.vsync_start = 2400 + 600,
-		.vsync_end = 2400 + 600 + 32,
-		.vtotal = 2400 + 600 + 32 + 560,
-		.width_mm = 70,
-		.height_mm = 155,
-		.type = DRM_MODE_TYPE_DRIVER,
 	},
 };
 
@@ -336,13 +326,6 @@ static int samsung_l11r_enable(struct drm_panel *panel)
 	if (ctx->enabled)
 		return 0;
 
-	ret = mipi_dsi_dcs_set_display_on(dsi);
-	if (ret < 0) {
-		dev_err(dev, "Failed to set display on: %d\n", ret);
-		return ret;
-	}
-	usleep_range(10000, 11000);
-
 	drm_dsc_pps_payload_pack(&pps, dsi->dsc);
 	ret = mipi_dsi_picture_parameter_set(dsi, &pps);
 	if (ret < 0) {
@@ -351,18 +334,30 @@ static int samsung_l11r_enable(struct drm_panel *panel)
 	}
 	msleep(28);
 
-	if (panel->backlight && panel->backlight->props.brightness > 0)
-		br = panel->backlight->props.brightness;
+	ret = mipi_dsi_dcs_set_display_on(dsi);
+	if (ret < 0) {
+		dev_err(dev, "Failed to set display on: %d\n", ret);
+		return ret;
+	}
+	usleep_range(10000, 11000);
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, br);
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	if (ret < 0)
-		dev_warn(dev, "Failed to set initial brightness %u: %d\n", br, ret);
+	if (panel->backlight && panel->backlight->props.brightness > 0) {
+		br = panel->backlight->props.brightness;
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		ret = mipi_dsi_dcs_set_display_brightness_large(dsi, br);
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		if (ret < 0)
+			dev_warn(dev, "Failed to set initial brightness %u: %d\n", br, ret);
+	} else {
+		br = 0;
+	}
 
 	mutex_lock(&ctx->bl_lock);
 	ctx->enabled = true;
+	ctx->lit = br != 0;
 	ctx->next_bl_report = jiffies;
+	if (ctx->lit)
+		mod_delayed_work(system_wq, &ctx->dimming_work, msecs_to_jiffies(120));
 	mutex_unlock(&ctx->bl_lock);
 	return 0;
 }

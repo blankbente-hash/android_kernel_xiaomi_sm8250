@@ -282,6 +282,12 @@ static void dw_pcie_msi_init(struct dw_pcie_rp *pp)
 	/* Program the msi_data */
 	dw_pcie_writel_dbi(pci, PCIE_MSI_ADDR_LO, lower_32_bits(msi_target));
 	dw_pcie_writel_dbi(pci, PCIE_MSI_ADDR_HI, upper_32_bits(msi_target));
+	dev_info(pci->dev, "dw_pcie_msi_init: addr=0x%llx lo=0x%x hi=0x%x en0=0x%x mask0=0x%x\n",
+		 msi_target,
+		 dw_pcie_readl_dbi(pci, PCIE_MSI_ADDR_LO),
+		 dw_pcie_readl_dbi(pci, PCIE_MSI_ADDR_HI),
+		 dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_ENABLE),
+		 dw_pcie_readl_dbi(pci, PCIE_MSI_INTR0_MASK));
 }
 
 static int dw_pcie_parse_split_msi_irq(struct dw_pcie_rp *pp)

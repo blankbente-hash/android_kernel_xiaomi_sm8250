@@ -505,6 +505,16 @@ static int vfe_set_clock_rates(struct vfe_device *vfe)
 				dev_err(dev, "clk set rate failed: %d\n", ret);
 				return ret;
 			}
+		} else if (!strcmp(clock->name, "camnoc_axi_src") ||
+			   !strcmp(clock->name, "slow_ahb_src") ||
+			   !strcmp(clock->name, "vfe0_areg") ||
+			   !strcmp(clock->name, "vfe1_areg")) {
+			if (clock->nfreqs) {
+				long rate = clk_round_rate(clock->clk,
+							   clock->freq[clock->nfreqs - 1]);
+				if (rate > 0)
+					clk_set_rate(clock->clk, rate);
+			}
 		}
 	}
 

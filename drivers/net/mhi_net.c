@@ -330,6 +330,9 @@ static int mhi_net_newlink(struct mhi_device *mhi_dev, struct net_device *ndev)
 	if (err)
 		return err;
 
+	dev_info(&mhi_dev->dev, "registered netdev %s (mru=%u)\n",
+		 ndev->name, mhi_netdev->mru);
+
 	return 0;
 }
 
@@ -379,7 +382,7 @@ static void mhi_net_remove(struct mhi_device *mhi_dev)
 }
 
 static const struct mhi_device_info mhi_hwip0 = {
-	.netname = "mhi_hwip%d",
+	.netname = "rmnet_mhi%d",
 };
 
 static const struct mhi_device_info mhi_swip0 = {

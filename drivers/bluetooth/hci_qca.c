@@ -1799,9 +1799,23 @@ static int qca_power_on(struct hci_dev *hdev)
 	default:
 		qcadev = serdev_device_get_drvdata(hu->serdev);
 		if (qcadev->bt_en) {
+			gpiod_set_value_cansleep(qcadev->bt_en, 0);
+			msleep(20);
 			gpiod_set_value_cansleep(qcadev->bt_en, 1);
 			/* Controller needs time to bootup. */
 			msleep(150);
+			/*
+			 * Reopen serdev after asserting bt_en to sync UART
+			 * RTS/CTS state, avoiding the 2.6 s 0xfc00 tx timeout
+			 * on attempt 0 that trips Android's 3 s BT HAL watchdog.
+			 */
+			serdev_device_close(hu->serdev);
+			ret = serdev_device_open(hu->serdev);
+			if (ret) {
+				bt_dev_err(hdev, "failed to reopen port");
+				return ret;
+			}
+			hci_uart_set_flow_control(hu, false);
 		}
 	}
 

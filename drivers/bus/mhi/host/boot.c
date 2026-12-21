@@ -252,8 +252,8 @@ static int mhi_fw_load_bhi(struct mhi_controller *mhi_cntrl,
 	}
 
 	session_id = MHI_RANDOM_U32_NONZERO(BHI_TXDB_SEQNUM_BMSK);
-	dev_dbg(dev, "Starting image download via BHI. Session ID: %u\n",
-		session_id);
+	dev_info(dev, "Starting image download via BHI. Session ID: %u dma=0x%llx size=%zu\n",
+		 session_id, (unsigned long long)dma_addr, size);
 	mhi_write_reg(mhi_cntrl, base, BHI_STATUS, 0);
 	mhi_write_reg(mhi_cntrl, base, BHI_IMGADDR_HIGH,
 		      upper_32_bits(dma_addr));
@@ -416,6 +416,10 @@ void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
 			break;
 		}
 	}
+
+	dev_info(dev, "mhi_fw_load_handler: ee=%s fw=%s\n",
+		 TO_MHI_EXEC_STR(mhi_cntrl->ee),
+		 mhi_cntrl->fw_image ? mhi_cntrl->fw_image : "none");
 
 	/* wait for ready on pass through or any other execution environment */
 	if (!MHI_FW_LOAD_CAPABLE(mhi_cntrl->ee))

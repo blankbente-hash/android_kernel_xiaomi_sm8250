@@ -7,6 +7,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
@@ -41,6 +42,7 @@
 struct dw9807_device {
 	struct v4l2_ctrl_handler ctrls_vcm;
 	struct v4l2_subdev sd;
+	struct regulator *vdd;
 	u16 current_val;
 };
 
@@ -116,9 +118,30 @@ static int dw9807_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
 		struct i2c_client *client = v4l2_get_subdevdata(&dev_vcm->sd);
+		int cur = dev_vcm->current_val;
+		int target = ctrl->val;
+		int step = DW9807_CTRL_STEPS * 2;
+		int ret = 0;
 
-		dev_vcm->current_val = ctrl->val;
-		return dw9807_set_dac(client, ctrl->val);
+		/* Ramp large moves in small steps so the VCM never clicks audibly */
+		while (cur != target) {
+			if (target > cur) {
+				cur += step;
+				if (cur > target)
+					cur = target;
+			} else {
+				cur -= step;
+				if (cur < target)
+					cur = target;
+			}
+			ret = dw9807_set_dac(client, cur);
+			if (ret)
+				return ret;
+			dev_vcm->current_val = cur;
+			if (cur != target)
+				usleep_range(1200, 1500);
+		}
+		return 0;
 	}
 
 	return -EINVAL;
@@ -135,7 +158,7 @@ static int dw9807_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 
 static int dw9807_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	pm_runtime_put_sync(sd->dev);
 
 	return 0;
 }
@@ -185,6 +208,13 @@ static int dw9807_probe(struct i2c_client *client)
 	if (dw9807_dev == NULL)
 		return -ENOMEM;
 
+	dw9807_dev->vdd = devm_regulator_get_optional(&client->dev, "vdd");
+	if (IS_ERR(dw9807_dev->vdd)) {
+		if (PTR_ERR(dw9807_dev->vdd) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
+		dw9807_dev->vdd = NULL;
+	}
+
 	v4l2_i2c_subdev_init(&dw9807_dev->sd, client, &dw9807_ops);
 	dw9807_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	dw9807_dev->sd.internal_ops = &dw9807_int_ops;
@@ -203,9 +233,8 @@ static int dw9807_probe(struct i2c_client *client)
 	if (rval < 0)
 		goto err_cleanup;
 
-	pm_runtime_set_active(&client->dev);
+	pm_runtime_set_suspended(&client->dev);
 	pm_runtime_enable(&client->dev);
-	pm_runtime_idle(&client->dev);
 
 	return 0;
 
@@ -242,17 +271,21 @@ static int __maybe_unused dw9807_vcm_suspend(struct device *dev)
 	for (val = dw9807_dev->current_val & ~(DW9807_CTRL_STEPS - 1);
 	     val >= 0; val -= DW9807_CTRL_STEPS) {
 		ret = dw9807_set_dac(client, val);
-		if (ret)
+		if (ret) {
 			dev_err_once(dev, "%s I2C failure: %d", __func__, ret);
-		usleep_range(DW9807_CTRL_DELAY_US, DW9807_CTRL_DELAY_US + 10);
+			break;
+		}
+		usleep_range(1500, 2000);
 	}
+	dw9807_dev->current_val = 0;
 
 	/* Power down */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
-	if (ret < 0) {
+	if (ret < 0)
 		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
-		return ret;
-	}
+
+	if (dw9807_dev->vdd)
+		regulator_disable(dw9807_dev->vdd);
 
 	return 0;
 }
@@ -268,15 +301,28 @@ static int  __maybe_unused dw9807_vcm_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9807_device *dw9807_dev = sd_to_dw9807_vcm(sd);
-	const char tx_data[2] = { DW9807_CTL_ADDR, 0x00 };
+	const char tx_data[2] = { DW9807_CTL_ADDR, 0x02 }; /* PD=0, RING=1 (SAC damped) */
+	const char mode_data[2] = { DW9807_MODE_ADDR, 0x40 }; /* SAC3 smooth mode */
+	const char freq_data[2] = { DW9807_RESONANCE_ADDR, 0x65 }; /* ~11 ms damping */
 	int ret, val;
 
-	/* Power on */
+	if (dw9807_dev->vdd) {
+		ret = regulator_enable(dw9807_dev->vdd);
+		if (ret < 0)
+			return ret;
+		usleep_range(5000, 6000);
+	}
+
+	/* Power on + enable hardware ringing-control (SAC3) for silent VCM moves */
 	ret = i2c_master_send(client, tx_data, sizeof(tx_data));
 	if (ret < 0) {
 		dev_err(&client->dev, "I2C write CTL fail ret = %d\n", ret);
+		if (dw9807_dev->vdd)
+			regulator_disable(dw9807_dev->vdd);
 		return ret;
 	}
+	i2c_master_send(client, mode_data, sizeof(mode_data));
+	i2c_master_send(client, freq_data, sizeof(freq_data));
 
 	for (val = dw9807_dev->current_val % DW9807_CTRL_STEPS;
 	     val < dw9807_dev->current_val + DW9807_CTRL_STEPS - 1;
@@ -300,7 +346,7 @@ static const struct of_device_id dw9807_of_table[] = {
 MODULE_DEVICE_TABLE(of, dw9807_of_table);
 
 static const struct dev_pm_ops dw9807_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(dw9807_vcm_suspend, dw9807_vcm_resume, NULL)
 };
 

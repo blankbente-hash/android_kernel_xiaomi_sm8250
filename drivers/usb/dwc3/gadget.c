@@ -2724,6 +2724,8 @@ static int dwc3_gadget_soft_disconnect(struct dwc3 *dwc)
 	}
 
 	dwc->connected = false;
+	if (dwc->gadget_ws)
+		__pm_wakeup_event(dwc->gadget_ws, 3000);
 
 	/*
 	 * Attempt to end pending SETUP status phase, and not wait for the
@@ -4111,6 +4113,8 @@ static void dwc3_gadget_disconnect_interrupt(struct dwc3 *dwc)
 	dwc3_gadget_dctl_write_safe(dwc, reg);
 
 	dwc->connected = false;
+	if (dwc->gadget_ws)
+		__pm_wakeup_event(dwc->gadget_ws, 3000);
 
 	dwc3_disconnect_gadget(dwc);
 
@@ -4193,6 +4197,8 @@ static void dwc3_gadget_reset_interrupt(struct dwc3 *dwc)
 	 */
 	dwc3_stop_active_transfers(dwc);
 	dwc->connected = true;
+	if (dwc->gadget_ws)
+		__pm_stay_awake(dwc->gadget_ws);
 
 	reg = dwc3_readl(dwc->regs, DWC3_DCTL);
 	reg &= ~DWC3_DCTL_TSTCTRL_MASK;
@@ -4222,6 +4228,8 @@ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
 	reg = dwc3_readl(dwc->regs, DWC3_DSTS);
 	speed = reg & DWC3_DSTS_CONNECTSPD;
 	dwc->speed = speed;
+	if (dwc->gadget_ws)
+		__pm_stay_awake(dwc->gadget_ws);
 
 	if (DWC3_IP_IS(DWC32))
 		lanes = DWC3_DSTS_CONNLANES(reg) + 1;
@@ -4842,6 +4850,8 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 	if (!dwc->gadget)
 		return;
 
+	if (dwc->gadget_ws)
+		__pm_relax(dwc->gadget_ws);
 	dwc3_enable_susphy(dwc, true);
 	usb_del_gadget(dwc->gadget);
 	dwc3_gadget_free_endpoints(dwc);

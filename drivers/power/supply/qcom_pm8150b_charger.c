@@ -11,6 +11,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 #include <soc/qcom/qcom-spmi-pmic.h>
 
 #define CHGR_BASE		0x1000
@@ -35,11 +36,17 @@
 #define FV_STEP_UV		10000
 #define FV_MAX_UV		4450000
 #define CURRENT_STEP_UA		50000
-#define CURRENT_MAX_UA		500000
+#define CURRENT_MAX_UA		3000000
+#define SMB5_POLL_INTERVAL_MS	1000
 
 struct smb5 {
 	struct regmap *map;
 	struct iio_channel *vbus;
+	struct power_supply *psy;
+	struct delayed_work poll_work;
+	int last_present;
+	int last_online;
+	int last_status;
 };
 
 static enum power_supply_property smb5_props[] = {
@@ -168,6 +175,40 @@ static int smb5_cap(struct device *dev, struct regmap *map, unsigned int reg,
 	return actual > min(prev, ceiling) ? -EIO : 0;
 }
 
+static void smb5_poll_work(struct work_struct *work)
+{
+	struct smb5 *chip = container_of(work, struct smb5, poll_work.work);
+	unsigned int present_raw, path_raw, status_raw;
+	int present, online, status;
+
+	if (!regmap_read(chip->map, CHGR_BASE + USBIN_RT_STATUS, &present_raw) &&
+	    !regmap_read(chip->map, CHGR_BASE + DCDC_POWER_PATH, &path_raw) &&
+	    !regmap_read(chip->map, CHGR_BASE + CHGR_STATUS, &status_raw)) {
+		present = !!(present_raw & USBIN_PRESENT);
+		online = (path_raw & USB_ACTIVE) == USB_ACTIVE;
+		status = FIELD_GET(CHGR_STATE, status_raw);
+
+		if (present != chip->last_present ||
+		    online != chip->last_online ||
+		    status != chip->last_status) {
+			chip->last_present = present;
+			chip->last_online = online;
+			chip->last_status = status;
+			power_supply_changed(chip->psy);
+		}
+	}
+
+	schedule_delayed_work(&chip->poll_work,
+			      msecs_to_jiffies(SMB5_POLL_INTERVAL_MS));
+}
+
+static void smb5_cancel_poll(void *data)
+{
+	struct smb5 *chip = data;
+
+	cancel_delayed_work_sync(&chip->poll_work);
+}
+
 static int smb5_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -222,8 +263,33 @@ static int smb5_probe(struct platform_device *pdev)
 
 	cfg.drv_data = chip;
 	psy = devm_power_supply_register(dev, &smb5_desc, &cfg);
-	return PTR_ERR_OR_ZERO(psy);
+	if (IS_ERR(psy))
+		return PTR_ERR(psy);
+
+	chip->psy = psy;
+	chip->last_present = -1;
+	chip->last_online = -1;
+	chip->last_status = -1;
+	INIT_DELAYED_WORK(&chip->poll_work, smb5_poll_work);
+	ret = devm_add_action_or_reset(dev, smb5_cancel_poll, chip);
+	if (ret)
+		return ret;
+	platform_set_drvdata(pdev, chip);
+	schedule_delayed_work(&chip->poll_work,
+			      msecs_to_jiffies(SMB5_POLL_INTERVAL_MS));
+	return 0;
 }
+
+static int __maybe_unused smb5_resume(struct device *dev)
+{
+	struct smb5 *chip = dev_get_drvdata(dev);
+
+	if (chip && chip->psy)
+		mod_delayed_work(system_wq, &chip->poll_work, 0);
+	return 0;
+}
+
+static SIMPLE_DEV_PM_OPS(smb5_pm_ops, NULL, smb5_resume);
 
 static const struct of_device_id smb5_match[] = {
 	{ .compatible = "qcom,pm8150b-charger" },
@@ -236,6 +302,7 @@ static struct platform_driver smb5_driver = {
 	.driver = {
 		.name = "qcom-pm8150b-charger",
 		.of_match_table = smb5_match,
+		.pm = &smb5_pm_ops,
 	},
 };
 module_platform_driver(smb5_driver);

@@ -2084,12 +2084,16 @@ static int dwc3_probe(struct platform_device *pdev)
 		goto err_free_event_buffers;
 	}
 
+	dwc->gadget_ws = wakeup_source_register(dev, "dwc3_gadget");
 	dwc3_check_params(dwc);
 	dwc3_debugfs_init(dwc);
 
 	ret = dwc3_core_init_mode(dwc);
-	if (ret)
+	if (ret) {
+		wakeup_source_unregister(dwc->gadget_ws);
+		dwc->gadget_ws = NULL;
 		goto err_exit_debugfs;
+	}
 
 	pm_runtime_put(dev);
 
@@ -2129,6 +2133,8 @@ static void dwc3_remove(struct platform_device *pdev)
 	pm_runtime_get_sync(&pdev->dev);
 
 	dwc3_core_exit_mode(dwc);
+	wakeup_source_unregister(dwc->gadget_ws);
+	dwc->gadget_ws = NULL;
 	dwc3_debugfs_exit(dwc);
 
 	dwc3_core_exit(dwc);
