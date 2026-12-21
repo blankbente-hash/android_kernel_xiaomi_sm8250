@@ -337,6 +337,20 @@ static void vfe_disable_output(struct vfe_line *line)
 	unsigned int i;
 
 	spin_lock_irqsave(&vfe->output_lock, flags);
+	if (vfe->id == 0) {
+		u8 wm = RDI_WM(output->wm_idx[0]);
+
+		dev_info(vfe->camss->dev,
+			 "vfe0 off: seq=%u reg_upd=0x%x irq0=0x%x bus0=0x%x bus1=0x%x wm_cfg=0x%x wm_addr=0x%x wm_incr=0x%x\n",
+			 output->sequence,
+			 readl_relaxed(vfe->base + VFE_REG_UPDATE_CMD),
+			 readl_relaxed(vfe->base + VFE_IRQ_STATUS(0)),
+			 readl_relaxed(vfe->base + VFE_BUS_IRQ_STATUS(0)),
+			 readl_relaxed(vfe->base + VFE_BUS_IRQ_STATUS(1)),
+			 readl_relaxed(vfe->base + VFE_BUS_WM_CFG(wm)),
+			 readl_relaxed(vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm)),
+			 readl_relaxed(vfe->base + VFE_BUS_WM_FRAME_INCR(wm)));
+	}
 	for (i = 0; i < output->wm_num; i++)
 		vfe_wm_stop(vfe, output->wm_idx[i]);
 	output->gen2.active_num = 0;
@@ -468,20 +482,32 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 		goto out_unlock;
 	}
 
-	ready_buf->vb.vb2_buf.timestamp = ts;
-	ready_buf->vb.sequence = output->sequence++;
+	{
+		struct camss_buffer *next_buf = vfe_buf_get_pending(output);
 
-	index = 0;
-	output->buf[0] = output->buf[1];
-	if (output->buf[0])
-		index = 1;
+		if (!next_buf) {
+			/* Keep buffer in HW FIFO so VFE never overwrites a userspace buffer */
+			vfe_wm_update(vfe, output->wm_idx[0], ready_buf->addr[0], line);
+			if (output->buf[1]) {
+				output->buf[0] = output->buf[1];
+				output->buf[1] = ready_buf;
+			} else {
+				output->buf[0] = ready_buf;
+			}
+			goto out_unlock;
+		}
 
-	output->buf[index] = vfe_buf_get_pending(output);
+		ready_buf->vb.vb2_buf.timestamp = ts;
+		ready_buf->vb.sequence = output->sequence++;
 
-	if (output->buf[index])
-		vfe_wm_update(vfe, output->wm_idx[0], output->buf[index]->addr[0], line);
-	else
-		output->gen2.active_num--;
+		index = 0;
+		output->buf[0] = output->buf[1];
+		if (output->buf[0])
+			index = 1;
+
+		output->buf[index] = next_buf;
+		vfe_wm_update(vfe, output->wm_idx[0], next_buf->addr[0], line);
+	}
 
 	spin_unlock_irqrestore(&vfe->output_lock, flags);
 

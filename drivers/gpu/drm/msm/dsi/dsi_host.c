@@ -515,8 +515,6 @@ error:
 
 void dsi_link_clk_disable_6g(struct msm_dsi_host *msm_host)
 {
-	/* Drop the performance state vote */
-	dev_pm_opp_set_rate(&msm_host->pdev->dev, 0);
 	clk_disable_unprepare(msm_host->esc_clk);
 	clk_disable_unprepare(msm_host->pixel_clk);
 	clk_disable_unprepare(msm_host->byte_intf_clk);
@@ -2086,27 +2084,27 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
 	 * mdp clock need to be enabled to receive dsi interrupt
 	 */
 	/*
-	 * On command-mode panels the powered host holds the link clocks and
-	 * OPP vote until power_off. Avoid changing rates or dropping that
-	 * vote underneath a frame during panel brightness/dimming writes.
+	 * On command-mode panels the powered host already holds runtime PM,
+	 * link clocks, and the MMCX OPP vote from msm_dsi_host_power_on()
+	 * until msm_dsi_host_power_off(). Avoid re-programming link clock
+	 * rates or toggling link clocks underneath the active link during
+	 * panel init, wake/sleep, PPS, brightness, or dimming DCS writes.
 	 */
-	msm_host->reuse_active_link = msm_host->power_on && msm_host->enabled &&
-		!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) && msg->tx_buf &&
-		((msg->type == MIPI_DSI_DCS_LONG_WRITE && msg->tx_len == 3 &&
-		  *(const u8 *)msg->tx_buf == MIPI_DCS_SET_DISPLAY_BRIGHTNESS) ||
-		 (msg->type == MIPI_DSI_DCS_SHORT_WRITE_PARAM && msg->tx_len == 2 &&
-		  *(const u8 *)msg->tx_buf == MIPI_DCS_WRITE_CONTROL_DISPLAY));
+	msm_host->reuse_active_link = msm_host->power_on &&
+		!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO);
 	if (msm_host->reuse_active_link) {
-		ret = read_poll_timeout(dsi_read, status,
-					!(status & DSI_STATUS0_CMD_MODE_MDP_BUSY),
-					50, 20000, false, msm_host, REG_DSI_STATUS0);
-		if (ret) {
-			dev_warn_ratelimited(&msm_host->pdev->dev,
-					     "munch DSI brightness busy %#x\n", status);
-			return ret;
+		if (msm_host->enabled) {
+			ret = read_poll_timeout(dsi_read, status,
+						!(status & DSI_STATUS0_CMD_MODE_MDP_BUSY),
+						50, 20000, false, msm_host, REG_DSI_STATUS0);
+			if (ret) {
+				dev_warn_ratelimited(&msm_host->pdev->dev,
+						     "munch DSI cmd busy %#x\n", status);
+				return ret;
+			}
 		}
 		if (IS_ENABLED(CONFIG_MUNCH_ANDROID_TRIAL))
-			dev_info_once(&msm_host->pdev->dev, "munch DSI idle brightness path\n");
+			dev_info_once(&msm_host->pdev->dev, "munch DSI idle cmd path\n");
 	} else {
 		pm_runtime_get_sync(&msm_host->pdev->dev);
 		cfg_hnd->ops->link_clk_set_rate(msm_host);

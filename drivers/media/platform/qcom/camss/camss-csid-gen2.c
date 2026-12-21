@@ -334,6 +334,8 @@ static const struct csid_format csid_formats[] = {
 	},
 };
 
+static int csid_reset(struct csid_device *csid);
+
 static void __csid_configure_stream(struct csid_device *csid, u8 enable, u8 vc)
 {
 	struct csid_testgen_config *tg = &csid->testgen;
@@ -452,9 +454,27 @@ static void __csid_configure_stream(struct csid_device *csid, u8 enable, u8 vc)
 		writel_relaxed(val, csid->base + CSID_TPG_CTRL);
 	}
 
+	if (!enable && csid->phy.cphy) {
+		u32 pkts = readl_relaxed(csid->base + 0x160);
+		u32 ecc  = readl_relaxed(csid->base + 0x164);
+		u32 crc  = readl_relaxed(csid->base + 0x168);
+		u32 rxir = readl_relaxed(csid->base + CSID_CSI2_RX_IRQ_STATUS);
+		u32 rdiir = readl_relaxed(csid->base + CSID_CSI2_RDIN_IRQ_STATUS(vc));
+		u32 m0 = readl_relaxed(csid->base + 0x150);
+		u32 m1 = readl_relaxed(csid->base + 0x154);
+		u32 m2 = readl_relaxed(csid->base + 0x158);
+		u32 cphy_hdr = readl_relaxed(csid->base + 0x13c);
+
+		dev_info(csid->camss->dev,
+			 "csid%u C-PHY off: pkts=%u ecc=0x%x crc=0x%x rx_irq=0x%x rdi_irq=0x%x misr=0x%x/0x%x/0x%x cphy_hdr=0x%x\n",
+			 csid->id, pkts, ecc, crc, rxir, rdiir, m0, m1, m2, cphy_hdr);
+	}
+
 	val = (lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
 	val |= csid->phy.lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
 	val |= phy_sel << CSI2_RX_CFG0_PHY_NUM_SEL;
+	if (csid->phy.cphy)
+		val |= 1 << CSI2_RX_CFG0_PHY_TYPE_SEL;
 	writel_relaxed(val, csid->base + CSID_CSI2_RX_CFG0);
 
 	val = 1 << CSI2_RX_CFG1_PACKET_ECC_CORRECTION_EN;
@@ -462,6 +482,21 @@ static void __csid_configure_stream(struct csid_device *csid, u8 enable, u8 vc)
 		val |= 1 << CSI2_RX_CFG1_VC_MODE;
 	val |= 1 << CSI2_RX_CFG1_MISR_EN;
 	writel_relaxed(val, csid->base + CSID_CSI2_RX_CFG1);
+
+	if (enable && csid->phy.cphy) {
+		/* Capture incoming C-PHY packet header for diagnostics */
+		writel_relaxed((1 << 2) | (format->data_type << 20) | (vc << 26),
+			       csid->base + 0x108);
+		/* Match CLO cam_ife_csid_enable_csi2: preserve-regs HW reset after RX_CFG0 */
+		wmb();
+		csid_reset(csid);
+		dev_info(csid->camss->dev,
+			 "csid%u C-PHY on: rx_cfg0=0x%x rx_cfg1=0x%x rdi_cfg0=0x%x\n",
+			 csid->id,
+			 readl_relaxed(csid->base + CSID_CSI2_RX_CFG0),
+			 readl_relaxed(csid->base + CSID_CSI2_RX_CFG1),
+			 readl_relaxed(csid->base + CSID_RDI_CFG0(vc)));
+	}
 
 	if (enable)
 		val = HALT_CMD_RESUME_AT_FRAME_BOUNDARY << RDI_CTRL_HALT_CMD;

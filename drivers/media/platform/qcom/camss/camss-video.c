@@ -504,8 +504,11 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 	if (ret < 0)
 		goto error;
 
+	struct v4l2_subdev *chain[8];
+	int nchain = 0, ci;
+
 	entity = &vdev->entity;
-	while (1) {
+	while (nchain < ARRAY_SIZE(chain)) {
 		pad = &entity->pads[0];
 		if (!(pad->flags & MEDIA_PAD_FL_SINK))
 			break;
@@ -515,8 +518,24 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
 			break;
 
 		entity = pad->entity;
-		subdev = media_entity_to_v4l2_subdev(entity);
+		chain[nchain++] = media_entity_to_v4l2_subdev(entity);
+	}
 
+	/*
+	 * For MIPI C-PHY pipelines (vfe -> csid -> csiphy -> sensor), configure
+	 * CSIPHY before CSID so CSID's post-RX_CFG0 reset sees an active C-PHY
+	 * clock/trio link (matching CLO stream-on order).
+	 */
+	if (nchain >= 3 && !strncmp(chain[1]->name, "msm_csid", 8) &&
+	    !strncmp(chain[2]->name, "msm_csiphy", 10)) {
+		struct csid_device *csid = v4l2_get_subdevdata(chain[1]);
+
+		if (csid && csid->phy.cphy)
+			swap(chain[1], chain[2]);
+	}
+
+	for (ci = 0; ci < nchain; ci++) {
+		subdev = chain[ci];
 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
 		if (ret < 0 && ret != -ENOIOCTLCMD)
 			goto error;

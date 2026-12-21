@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+#include "sm8250-xiaomi-munch.dts"
+
+/* The matching DTBO carries the handset board ID. */
+&{/} {
+	qcom,board-id = <0 0>;
+
+	firmware {
+		android {
+			compatible = "android,firmware";
+
+			vbmeta {
+				compatible = "android,vbmeta";
+				parts = "vbmeta,vbmeta_system,boot,system,vendor,dtbo";
+			};
+		};
+	};
+};
+
+/* Keep remote processors offline until their firmware is staged. */
+&adsp { status = "disabled"; };
+&cdsp { status = "disabled"; };
+&slpi { status = "disabled"; };

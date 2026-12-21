@@ -153,9 +153,13 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 					break;
 
 			if (j == clock->nfreqs) {
-				dev_err(dev,
-					"Pixel clock is too high for CSIPHY\n");
-				return -EINVAL;
+				if (csiphy->cfg.csi2->lane_cfg.cphy) {
+					j = clock->nfreqs - 1;
+				} else {
+					dev_err(dev,
+						"Pixel clock is too high for CSIPHY\n");
+					return -EINVAL;
+				}
 			}
 
 			/* if sensor pixel clock is not available */
@@ -177,6 +181,11 @@ static int csiphy_set_clock_rates(struct csiphy_device *csiphy)
 				dev_err(dev, "clk set rate failed: %d\n", ret);
 				return ret;
 			}
+		} else if (clock->nfreqs) {
+			long round_rate = clk_round_rate(clock->clk, clock->freq[0]);
+
+			if (round_rate > 0)
+				clk_set_rate(clock->clk, round_rate);
 		}
 	}
 

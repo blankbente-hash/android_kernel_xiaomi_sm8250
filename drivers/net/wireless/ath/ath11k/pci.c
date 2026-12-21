@@ -971,36 +971,18 @@ static void ath11k_pci_shutdown(struct pci_dev *pdev)
 
 static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
 {
-	struct ath11k_base *ab = dev_get_drvdata(dev);
-	int ret;
-
-	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
-		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci suspend as qmi is not initialised\n");
-		return 0;
-	}
-
-	ret = ath11k_core_suspend(ab);
-	if (ret)
-		ath11k_warn(ab, "failed to suspend core: %d\n", ret);
-
+	/*
+	 * Keep QCA6390 in D0/M0 during s2idle (qcom-pcie keeps active PCIe links up).
+	 * Calling pci_save_state() marks state_saved so pci_pm_suspend_noirq() skips
+	 * pci_prepare_to_sleep() and avoids D3hot/M3 firmware corruption on resume.
+	 */
+	pci_save_state(to_pci_dev(dev));
 	return 0;
 }
 
 static __maybe_unused int ath11k_pci_pm_resume(struct device *dev)
 {
-	struct ath11k_base *ab = dev_get_drvdata(dev);
-	int ret;
-
-	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
-		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci resume as qmi is not initialised\n");
-		return 0;
-	}
-
-	ret = ath11k_core_resume(ab);
-	if (ret)
-		ath11k_warn(ab, "failed to resume core: %d\n", ret);
-
-	return ret;
+	return 0;
 }
 
 static SIMPLE_DEV_PM_OPS(ath11k_pci_pm_ops,

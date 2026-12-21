@@ -319,6 +319,24 @@ int mhi_pm_m0_transition(struct mhi_controller *mhi_cntrl)
 	read_unlock_bh(&mhi_cntrl->pm_lock);
 	wake_up_all(&mhi_cntrl->state_event);
 
+	/*
+	 * SDX55M SBL1 may already be in BHI_EXECENV == MHI_EE_SBL when it
+	 * enters M0 and emit only the M0 state-change event without a separate
+	 * MHI_PKT_TYPE_EE_EVENT. Sync local EE from BHI_EXECENV so SBL
+	 * channels (/dev/mhi_sahara) are created immediately.
+	 */
+	if (mhi_cntrl->ee == MHI_EE_PBL) {
+		enum mhi_ee_type hw_ee = mhi_get_exec_env(mhi_cntrl);
+
+		if (hw_ee == MHI_EE_SBL) {
+			dev_info(dev, "Device already in SBL at M0 (BHI_EXECENV=SBL), queueing SBL transition\n");
+			mhi_queue_state_transition(mhi_cntrl, DEV_ST_TRANSITION_SBL);
+		} else if (hw_ee == MHI_EE_AMSS) {
+			dev_info(dev, "Device already in AMSS at M0 (BHI_EXECENV=AMSS), queueing Mission Mode\n");
+			mhi_queue_state_transition(mhi_cntrl, DEV_ST_TRANSITION_MISSION_MODE);
+		}
+	}
+
 	return 0;
 }
 
@@ -803,6 +821,8 @@ void mhi_pm_st_worker(struct work_struct *work)
 			mhi_fw_load_handler(mhi_cntrl);
 			break;
 		case DEV_ST_TRANSITION_SBL:
+			if (mhi_cntrl->ee == MHI_EE_SBL)
+				break;
 			write_lock_irq(&mhi_cntrl->pm_lock);
 			mhi_cntrl->ee = MHI_EE_SBL;
 			write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -816,6 +836,8 @@ void mhi_pm_st_worker(struct work_struct *work)
 				mhi_download_amss_image(mhi_cntrl);
 			break;
 		case DEV_ST_TRANSITION_MISSION_MODE:
+			if (mhi_cntrl->ee == MHI_EE_AMSS)
+				break;
 			mhi_pm_mission_mode_transition(mhi_cntrl);
 			break;
 		case DEV_ST_TRANSITION_FP:
@@ -1135,8 +1157,8 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
 	}
 
 	state = mhi_get_mhi_state(mhi_cntrl);
-	dev_dbg(dev, "Attempting power on with EE: %s, state: %s\n",
-		TO_MHI_EXEC_STR(current_ee), mhi_state_str(state));
+	dev_info(dev, "Attempting power on with EE: %s, state: %s\n",
+		 TO_MHI_EXEC_STR(current_ee), mhi_state_str(state));
 
 	if (state == MHI_STATE_SYS_ERR) {
 		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);

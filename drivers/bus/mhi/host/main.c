@@ -492,10 +492,11 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 
 	state = mhi_get_mhi_state(mhi_cntrl);
 	ee = mhi_get_exec_env(mhi_cntrl);
-	dev_dbg(dev, "local ee: %s state: %s device ee: %s state: %s\n",
-		TO_MHI_EXEC_STR(mhi_cntrl->ee),
-		mhi_state_str(mhi_cntrl->dev_state),
-		TO_MHI_EXEC_STR(ee), mhi_state_str(state));
+	if (ee != mhi_cntrl->ee || state != mhi_cntrl->dev_state)
+		dev_info(dev, "intvec: local ee=%s st=%s dev ee=%s st=%s\n",
+			 TO_MHI_EXEC_STR(mhi_cntrl->ee),
+			 mhi_state_str(mhi_cntrl->dev_state),
+			 TO_MHI_EXEC_STR(ee), mhi_state_str(state));
 
 	if (state == MHI_STATE_SYS_ERR) {
 		dev_dbg(dev, "System error detected\n");
@@ -842,6 +843,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 	}
 
 	dev_rp = mhi_to_virtual(ev_ring, ptr);
+	dma_rmb();
 	local_rp = ev_ring->rp;
 
 	while (dev_rp != local_rp) {
@@ -869,8 +871,8 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 
 			new_state = MHI_TRE_GET_EV_STATE(local_rp);
 
-			dev_dbg(dev, "State change event to state: %s\n",
-				mhi_state_str(new_state));
+			dev_info(dev, "State change event to state: %s\n",
+				 mhi_state_str(new_state));
 
 			switch (new_state) {
 			case MHI_STATE_M0:
@@ -910,8 +912,8 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 			enum dev_st_transition st = DEV_ST_TRANSITION_MAX;
 			enum mhi_ee_type event = MHI_TRE_GET_EV_EXECENV(local_rp);
 
-			dev_dbg(dev, "Received EE event: %s\n",
-				TO_MHI_EXEC_STR(event));
+			dev_info(dev, "Received EE event: %s\n",
+				 TO_MHI_EXEC_STR(event));
 			switch (event) {
 			case MHI_EE_SBL:
 				st = DEV_ST_TRANSITION_SBL;
@@ -956,7 +958,12 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 			}
 			break;
 		default:
-			dev_err(dev, "Unhandled event type: %d\n", type);
+			dev_err(dev, "Unhandled event type: %d (er=%u ptr=0x%llx dw0=0x%x dw1=0x%x rp=0x%llx)\n",
+				type, mhi_event->er_index,
+				le64_to_cpu(local_rp->ptr),
+				le32_to_cpu(local_rp->dword[0]),
+				le32_to_cpu(local_rp->dword[1]),
+				(u64)ptr);
 			break;
 		}
 
@@ -971,6 +978,7 @@ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
 		}
 
 		dev_rp = mhi_to_virtual(ev_ring, ptr);
+		dma_rmb();
 		count++;
 	}
 
@@ -1007,6 +1015,7 @@ int mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
 	}
 
 	dev_rp = mhi_to_virtual(ev_ring, ptr);
+	dma_rmb();
 	local_rp = ev_ring->rp;
 
 	while (dev_rp != local_rp && event_quota > 0) {
@@ -1705,3 +1714,38 @@ void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
 	}
 }
 EXPORT_SYMBOL_GPL(mhi_unprepare_from_transfer);
+
+void mhi_diag_and_poll(struct mhi_controller *mhi_cntrl, bool log_diag)
+{
+	int i;
+
+	if (!mhi_cntrl->mhi_ctxt || MHI_EVENT_ACCESS_INVALID(mhi_cntrl->pm_state))
+		return;
+
+	if (log_diag && mhi_cntrl->total_ev_rings > 0) {
+		struct mhi_event *ev0 = &mhi_cntrl->mhi_event[0];
+		struct mhi_event_ctxt *ec0 = &mhi_cntrl->mhi_ctxt->er_ctxt[0];
+		struct mhi_ring_element *re0 = ev0->ring.base;
+		u64 local_rp = ev0->ring.iommu_base + (ev0->ring.rp - ev0->ring.base);
+
+		dev_info(mhi_cntrl->cntrl_dev,
+			 "mhi er0 diag: ec_addr=0x%llx cc_addr=0x%llx rbase=0x%llx rp=0x%llx wp=0x%llx local_rp=0x%llx msivec=%u ev0=[0x%llx,0x%x,0x%x]\n",
+			 (u64)mhi_cntrl->mhi_ctxt->er_ctxt_addr,
+			 (u64)mhi_cntrl->mhi_ctxt->chan_ctxt_addr,
+			 le64_to_cpu(ec0->rbase), le64_to_cpu(ec0->rp),
+			 le64_to_cpu(ec0->wp), local_rp,
+			 le32_to_cpu(ec0->msivec),
+			 re0 ? le64_to_cpu(re0->ptr) : 0ULL,
+			 re0 ? le32_to_cpu(re0->dword[0]) : 0U,
+			 re0 ? le32_to_cpu(re0->dword[1]) : 0U);
+	}
+
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++) {
+		struct mhi_event *mhi_event = &mhi_cntrl->mhi_event[i];
+
+		if (mhi_event->offload_ev)
+			continue;
+		mhi_irq_handler(0, mhi_event);
+	}
+}
+EXPORT_SYMBOL_GPL(mhi_diag_and_poll);
