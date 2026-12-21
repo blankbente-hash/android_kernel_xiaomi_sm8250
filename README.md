@@ -1,48 +1,27 @@
-# POCO F4 (munch) · Linux 6.6.144
+# Linux 6.6.144 kernel for POCO F4 (munch) · LineageOS 23.2 (Android 16)
 
-Experimental ARM64 bring-up for Xiaomi's Snapdragon 870 handset (SM8250-AC).
-The base is [Android Common Kernel android15-6.6](https://android.googlesource.com/kernel/common/+/5263ab2432735280df98d8e3577fd56879abf966).
-Android 17 refers to the target userspace. This is an independent development project.
+This ARM64 kernel targets Android 16 on the Snapdragon 870 POCO F4.
+The upstream base is [Android Common Kernel android15-6.6](https://android.googlesource.com/kernel/common/+/5263ab2432735280df98d8e3577fd56879abf966).
 
-## Status
+## Build with LineageOS
 
-The [board DTS](arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch.dts) and
-[config fragments](arch/arm64/configs) cover UFS, Samsung L11R OLED, Adreno 650,
-FocalTech touch, wireless, low-power USB input and haptics. Earlier RAM-only
-Android trials reached the setup screen with responsive touch. Brightness
-changes have caused transient display corruption. Camera support in this
-snapshot is experimental. Treat charging, suspend, thermal management and
-radio support as unqualified for daily use.
+Check out `lineage-23.2-munch-6.6` at `kernel/xiaomi/sm8250` and use the same branch
+for the [device](https://github.com/blankbente-hash/android_device_xiaomi_munch/tree/lineage-23.2-munch-6.6) and [vendor](https://github.com/blankbente-hash/android_vendor_xiaomi_munch/tree/lineage-23.2-munch-6.6) trees.
+Follow the [LineageOS 23.2 build guide](https://github.com/blankbente-hash/android_device_xiaomi_munch/tree/lineage-23.2-munch-6.6#build-the-rom)
+to build the kernel and ROM together.
 
-## Build the trial kernel
+The device configuration selects `gki_defconfig` followed by
+[munch_base.config](arch/arm64/configs/munch_base.config),
+[munch_power.config](arch/arm64/configs/munch_power.config) and
+[munch_lineage.config](arch/arm64/configs/munch_lineage.config).
+It builds `Image.gz` and the [LineageOS board DTB](arch/arm64/boot/dts/qcom/sm8250-xiaomi-munch-lineage.dts).
+The build checks that `CONFIG_MUNCH_ANDROID_TRIAL` is disabled.
 
-Use Linux, LLVM/Clang, LLD, make, bc, flex, bison, Perl, Python 3, OpenSSL
-and libelf development headers, plus device-tree-compiler. From this checkout
-with a separate, empty output directory, run under Bash
+## Development status
 
-```bash
-set -eu
-export ARCH=arm64 LLVM=1 LLVM_IAS=1
-out="$PWD/../out-munch-6.6"
-mkdir -p "$out"
-make O="$out" gki_defconfig
-KCONFIG_CONFIG="$out/.config" scripts/kconfig/merge_config.sh -m -O "$out" \
-    "$out/.config" arch/arm64/configs/munch_{6.6_phase1,6.6_phase4,android17_trial}.fragment
-make O="$out" olddefconfig
-make O="$out" DTC_FLAGS=-@ -j4 Image.gz qcom/sm8250-xiaomi-munch.dtb
-```
-
-Outputs are under `arch/arm64/boot/` in the output directory.
-The trial config enables special storage and reboot behavior in
-[the lab driver](drivers/soc/qcom/munch_trial.c). It requires matching
-first-stage init and device-specific partition checks. Do not substitute
-these artifacts into a daily-use ROM or recovery.
-
-See **android_device_xiaomi_munch** and **android_vendor_xiaomi_munch**
-on branch `android-17` for the V44 integration. Review
-[credits and the revision map](MUNCH_HISTORY.md) before redistributing changes.
-Keep patches focused and record upstream revisions, hardware tested and any
-remaining regressions. Remove identifying data from diagnostic reports.
+This kernel is experimental. Normal Android startup and hardware operation
+need testing with the matching device and vendor revisions.
+See [credits and revision history](MUNCH_HISTORY.md) and [kernel licensing](COPYING).
 
 ---
 
